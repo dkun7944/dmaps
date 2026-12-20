@@ -42,12 +42,12 @@ enum DebugScreens {
             case "place", "photos":
                 map.search(arg)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                    let first = map.map.annotations.compactMap { $0 as? PlaceAnnotation }.sorted { $0.place.name < $1.place.name }.first
-                    if let p = first?.place { map.open(p) }
+                    let first = map.placeLayer.shownPlaces.sorted { $0.name < $1.name }.first
+                    if let p = first { map.open(p) }
                     if parts[0] == "photos" {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                             let nav = map.children.compactMap { $0 as? UINavigationController }.first
-                            if let pv = nav?.topViewController as? PlaceViewController, let p = first?.place {
+                            if let pv = nav?.topViewController as? PlaceViewController, let p = first {
                                 pv.present(PhotoViewer(photos: p.photos, start: 0), animated: false)
                             }
                         }

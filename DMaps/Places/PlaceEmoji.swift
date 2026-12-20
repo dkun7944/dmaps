@@ -1,4 +1,6 @@
+import CoreText
 import Foundation
+import UIKit
 
 /// One emoji per place, as specific as the data allows. Signals, most specific first:
 ///   1. Google's primary type, if it's specific ("izakaya_restaurant" → 🏮, not just "restaurant")
@@ -185,3 +187,62 @@ extension Place {
     ]
 }
 
+
+/// The emoji font. The iOS 26.3 simulator looks for it in Fonts/Core but ships it in Fonts/CoreAddition,
+/// so every emoji draws as a "?" box; in the simulator, build the font straight from the real file.
+/// Devices use the system font as normal.
+enum EmojiFont {
+    private static let simulatorFont: UIFont? = {
+        #if targetEnvironment(simulator)
+        let root = ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? ""
+        let url = URL(fileURLWithPath: root + "/System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc")
+        if let d = (CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor])?.first {
+            return CTFontCreateWithFontDescriptor(d, 17, nil) as UIFont
+        }
+        #endif
+        return nil
+    }()
+
+    static func of(size: CGFloat) -> UIFont { simulatorFont?.withSize(size) ?? .systemFont(ofSize: size) }
+
+    /// How far an emoji's visible pixels sit from the middle of its text box, in points. Emoji glyphs
+    /// carry the font's line spacing and side bearings, so many draw low or off to one side when
+    /// centered as text. Each one is measured once: drawn off-screen at 4x, its inked pixels found,
+    /// and the gap between their center and the box's center kept in an index. Subtract it to center.
+    static func inkOffset(_ emoji: String, size: CGFloat) -> CGPoint {
+        let key = "\(emoji)|\(size)"
+        if let o = inkIndex[key] { return o }
+        let scale: CGFloat = 4
+        let s = NSAttributedString(string: emoji, attributes: [.font: of(size: size)])
+        let b = s.size()
+        let w = Int(ceil(b.width * scale)), h = Int(ceil(b.height * scale))
+        var offset = CGPoint.zero
+        if w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: scale, y: -scale)
+            UIGraphicsPushContext(ctx)
+            s.draw(at: .zero)
+            UIGraphicsPopContext()
+            if let data = ctx.data?.assumingMemoryBound(to: UInt8.self) {
+                var minX = w, maxX = -1, minY = h, maxY = -1
+                for y in 0..<h {
+                    let row = data + y * w * 4
+                    for x in 0..<w where row[x * 4 + 3] > 24 {
+                        minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+                    }
+                }
+                if maxX >= 0 {
+                    // Bitmap rows run top-down here, the same way as the text box.
+                    let inkCenter = CGPoint(x: CGFloat(minX + maxX + 1) / 2 / scale, y: CGFloat(minY + maxY + 1) / 2 / scale)
+                    offset = CGPoint(x: inkCenter.x - b.width / 2, y: inkCenter.y - b.height / 2)
+                }
+            }
+        }
+        inkIndex[key] = offset
+        return offset
+    }
+
+    nonisolated(unsafe) private static var inkIndex: [String: CGPoint] = [:]
+}

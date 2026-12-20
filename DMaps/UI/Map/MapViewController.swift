@@ -3,8 +3,11 @@ import UIKit
 
 /// The one main screen: Apple's map, Google's places. A search runs inside what's on screen (NYC is
 /// dense, so the usual search covers a few blocks), drops pins, and opens the results sheet.
-final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationManagerDelegate {
+final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationManagerDelegate, UIGestureRecognizerDelegate {
     let map = MKMapView()
+    /// Every place on the map, ours and Apple's, drawn in Metal with no overlaps (MapKit's own are off).
+    private(set) lazy var placeLayer = PlaceLayer(map: map)
+    private let applePOIs = ApplePOIStore()
     /// Top right, as in Apple Maps: map style above, my location below.
     private let controls = ChromeCapsule(vertical: true)
     private let location = CLLocationManager()
@@ -34,12 +37,22 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         // Screenshot runs (DMAPS_SCREEN) never ask for location, so no prompt covers the screen.
         map.showsUserLocation = !Self.screenshotRun
         map.showsCompass = false
-        updatePOIFilter()
-        // Apple's own places are tappable: they open the matching Google place (see openFeature).
-        map.selectableMapFeatures = [.pointsOfInterest]
-        map.register(PlaceAnnotationView.self, forAnnotationViewWithReuseIdentifier: PlaceAnnotationView.id)
+        // Apple's places are drawn by our layer instead, alongside ours, so the two never collide.
+        map.pointOfInterestFilter = .excludingAll
+        map.selectableMapFeatures = []
+        // Flat and north-up: the layer's projection is a straight scale of the visible map.
+        map.isRotateEnabled = false
+        map.isPitchEnabled = false
         view.addSubview(map)
         map.pinEdges(to: view)
+        // Right above the map, under the buttons and the sheet.
+        view.insertSubview(placeLayer, aboveSubview: map)
+        placeLayer.pinEdges(to: view)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(mapTapped(_:)))
+        tap.delegate = self
+        map.addGestureRecognizer(tap)
+        placeLayer.onTap = { [weak self] mark in self?.tapped(mark) }
+        applePOIs.onChange = { [weak self] in self?.refreshApplePOIs() }
         applyStyle()
 
         let start = ProcessInfo.processInfo.environment["DMAPS_DEMO"] == "1" || PlacesAPI.isDemo ? DemoPlaces.center
@@ -160,10 +173,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let s = showSheet()
         if let current = s.nav.topViewController as? PlaceViewController, current.place.id == place.id { return }
         s.openPlace(place)
-        if let a = map.annotations.first(where: { ($0 as? PlaceAnnotation)?.place.id == place.id }),
-           !map.selectedAnnotations.contains(where: { $0 === a }) {
-            map.selectAnnotation(a, animated: true)
-        }
+        placeLayer.select(place)
         // Keep the pin visible above the sheet.
         let pt = map.convert(place.coordinate, toPointTo: view)
         if pt.y > view.bounds.height * 0.5 || pt.y < view.safeAreaInsets.top || pt.x < 0 || pt.x > view.bounds.width {
@@ -175,71 +185,74 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// The sheet went back to the list: no pin stays selected.
     func placeClosed() {
-        map.selectedAnnotations.forEach { map.deselectAnnotation($0, animated: true) }
+        placeLayer.select(nil)
     }
 
     // MARK: Pins
 
     /// Search results when there's a search, otherwise saved places.
     func reloadPins() {
-        updatePOIFilter()
         let shown = query != nil ? results
             : Favorites.shared.places.filter { savedList == nil || ($0.lists ?? []).contains(savedList!) }
-        let old = map.annotations.compactMap { $0 as? PlaceAnnotation }
-        let keep = Set(shown.map(\.id))
-        map.removeAnnotations(old.filter { !keep.contains($0.place.id) })
-        let have = Set(old.map(\.place.id))
-        map.addAnnotations(shown.filter { !have.contains($0.id) }.map(PlaceAnnotation.init))
-        for a in old where keep.contains(a.place.id) {
-            (map.view(for: a) as? PlaceAnnotationView)?.refresh()
-        }
+        placeLayer.setOurs(shown, results: query != nil)
     }
 
-    func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-        guard annotation is PlaceAnnotation else { return nil }
-        let v = mapView.dequeueReusableAnnotationView(withIdentifier: PlaceAnnotationView.id, for: annotation)
-        if let v = v as? PlaceAnnotationView {
-            // Where pins (with their names) crowd, the map hides some, results last.
-            v.displayPriority = query != nil ? MKFeatureDisplayPriority(rawValue: 900) : .defaultHigh
-            v.showsName = showsNames
-        }
-        return v
+    /// Apple's places near what's on screen; none while zoomed out.
+    private func refreshApplePOIs() {
+        let r = map.region
+        guard r.span.latitudeDelta < ApplePOIStore.maxSpan else { return placeLayer.setApple([]) }
+        let pad = 1.5
+        placeLayer.setApple(applePOIs.all.values.filter {
+            abs($0.coordinate.latitude - r.center.latitude) < r.span.latitudeDelta * pad
+                && abs($0.coordinate.longitude - r.center.longitude) < r.span.longitudeDelta * pad
+        })
     }
 
-    /// Names under pins: always for results; for saved places only once zoomed in to a few blocks,
-    /// so a city full of saved places doesn't turn into a wall of text.
-    private var showsNames: Bool { query != nil || map.region.span.latitudeDelta < 0.012 }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
-    func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
-        if let f = annotation as? MKMapFeatureAnnotation { return openFeature(f) }
-        guard let a = annotation as? PlaceAnnotation else { return }
-        Haptics.select()
-        open(a.place)
+    @objc private func mapTapped(_ g: UITapGestureRecognizer) {
+        tapped(placeLayer.mark(at: g.location(in: placeLayer)))
+    }
+
+    private func tapped(_ mark: PlaceLayer.Mark?) {
+        switch mark {
+        case .ours(let p):
+            Haptics.select()
+            open(p)
+        case .apple(let a):
+            openApplePlace(name: a.name, at: a.coordinate)
+        case nil:
+            break
+        }
     }
 
     /// An Apple place was tapped: find the same place on Google (by name, within ~60m) and open it.
-    private func openFeature(_ f: MKMapFeatureAnnotation) {
-        guard let name = f.title, !name.isEmpty else { return }
+    private func openApplePlace(name: String, at coordinate: CLLocationCoordinate2D) {
         Haptics.select()
-        let region = MKCoordinateRegion(center: f.coordinate, latitudinalMeters: 120, longitudinalMeters: 120)
+        let region = MKCoordinateRegion(center: coordinate, latitudinalMeters: 120, longitudinalMeters: 120)
         Task { [weak self] in
             let found = (try? await PlacesAPI.search(name, in: region)) ?? []
             guard let self else { return }
-            let here = CLLocation(latitude: f.coordinate.latitude, longitude: f.coordinate.longitude)
+            let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             let best = found.min {
                 here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))
                     < here.distance(from: CLLocation(latitude: $1.latitude, longitude: $1.longitude))
             }
             if let best { self.open(best) } else {
-                self.map.deselectAnnotation(f, animated: true)
                 Toast.show("\(name) isn't on Google Maps", symbol: "questionmark.circle.fill", in: self.view)
             }
         }
     }
 
+    /// Every frame of a pan or zoom: the layer follows the map.
+    func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+        placeLayer.redraw()
+    }
+
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-        let names = showsNames
-        for a in map.annotations { (map.view(for: a) as? PlaceAnnotationView)?.showsName = names }
+        placeLayer.redraw()
+        applePOIs.load(map.region)
+        refreshApplePOIs()
         guard query != nil, let searched = searchedRegion else { return }
         // Moved or zoomed noticeably since the search: offer to search here instead.
         let r = map.region
@@ -304,24 +317,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         case .standard: map.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .default)
         case .satellite: map.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .flat)
         }
-        map.pointOfInterestFilter = nil
-        updatePOIFilter()
+        map.pointOfInterestFilter = .excludingAll
     }
-
-    /// Apple's places mustn't sit on top of ours. Normally its food and drink places are hidden (our
-    /// saved pins cover those) and everything else shows. During a search only landmarks, parks and
-    /// transit stay, so results don't compete with Apple's own businesses.
-    private func updatePOIFilter() {
-        let food: [MKPointOfInterestCategory] = [.restaurant, .cafe, .bakery, .brewery, .winery, .nightlife, .foodMarket, .distillery]
-        let keep: [MKPointOfInterestCategory] = [.publicTransport, .park, .nationalPark, .museum, .landmark, .castle,
-                                                  .fortress, .nationalMonument, .beach, .marina, .stadium, .zoo, .aquarium,
-                                                  .library, .university, .hospital, .airport]
-        let searching = query != nil
-        guard searching != poiSearching || map.pointOfInterestFilter == nil else { return }
-        poiSearching = searching
-        map.pointOfInterestFilter = searching ? MKPointOfInterestFilter(including: keep) : MKPointOfInterestFilter(excluding: food)
-    }
-    private var poiSearching = false
 
     private func centerOnUser() {
         switch location.authorizationStatus {

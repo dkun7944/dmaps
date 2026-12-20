@@ -259,12 +259,13 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     private static var emojiImages: [String: UIImage] = [:]
     private static func image(emoji: String) -> UIImage {
         if let i = emojiImages[emoji] { return i }
-        let font = PlaceAnnotationView.emojiFont.withSize(17)
+        let font = EmojiFont.of(size: 17)
         let size = CGSize(width: 24, height: 24)
         let img = UIGraphicsImageRenderer(size: size).image { _ in
             let s = NSAttributedString(string: emoji, attributes: [.font: font])
             let b = s.size()
-            s.draw(at: CGPoint(x: (size.width - b.width) / 2, y: (size.height - b.height) / 2))
+            let o = EmojiFont.inkOffset(emoji, size: 17)
+            s.draw(at: CGPoint(x: (size.width - b.width) / 2 - o.x, y: (size.height - b.height) / 2 - o.y))
         }
         emojiImages[emoji] = img
         return img

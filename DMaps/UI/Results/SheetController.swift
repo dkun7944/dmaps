@@ -49,7 +49,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         map.addChild(nav)
         container.content.addSubview(nav.view)
         nav.view.pinEdges(to: container.content)
-        map.view.insertSubview(container, aboveSubview: map.map)
+        map.view.insertSubview(container, aboveSubview: map.placeLayer)
         nav.didMove(toParent: map)
         container.translatesAutoresizingMaskIntoConstraints = false
         topConstraint = container.topAnchor.constraint(equalTo: map.view.topAnchor, constant: map.view.bounds.height)

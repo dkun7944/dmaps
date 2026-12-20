@@ -1,0 +1,219 @@
+import Metal
+import UIKit
+
+/// One big texture holding every pin and name the map layer draws. Each sprite is drawn once with
+/// Core Graphics (so text, emoji and SF Symbols render exactly as in UIKit), packed in rows, and then
+/// reused every frame. When it fills up, it starts over and redraws what's on screen.
+final class SpriteAtlas {
+    struct Entry {
+        var uv: SIMD4<Float>   // x, y, w, h in 0…1
+        var size: CGSize       // points
+        var anchor: CGPoint    // points from the sprite's top-left to the spot that sits on the map
+    }
+
+    let texture: MTLTexture
+    let scale: CGFloat
+    private let side = 2048
+    private var entries: [String: Entry] = [:]
+    private var x = 0, y = 0, rowHeight = 0
+
+    init?(device: MTLDevice, scale: CGFloat) {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2048, height: 2048, mipmapped: false)
+        d.usage = .shaderRead
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        texture = t
+        self.scale = scale
+    }
+
+    /// More than ~80% used: start over before this frame's sprites are looked up.
+    func beginFrame() {
+        if y + rowHeight > side * 8 / 10 { reset() }
+    }
+
+    func reset() {
+        entries.removeAll()
+        x = 0; y = 0; rowHeight = 0
+    }
+
+    /// The sprite for `key`, drawing it first if it isn't in the atlas yet.
+    func sprite(_ key: String, size: CGSize, anchor: CGPoint, draw: (CGContext) -> Void) -> Entry? {
+        if let e = entries[key] { return e }
+        let w = Int((size.width * scale).rounded(.up)) + 2, h = Int((size.height * scale).rounded(.up)) + 2
+        guard w <= side, h <= side else { return nil }
+        if x + w > side { x = 0; y += rowHeight; rowHeight = 0 }
+        guard y + h <= side else { return nil }
+
+        let bytesPerRow = w * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * h)
+        pixels.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return }
+            // UIKit coordinates in points, with a 1px gutter so neighbors never bleed in.
+            ctx.translateBy(x: 1, y: CGFloat(h) - 1)
+            ctx.scaleBy(x: scale, y: -scale)
+            UIGraphicsPushContext(ctx)
+            draw(ctx)
+            UIGraphicsPopContext()
+        }
+        texture.replace(region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: bytesPerRow)
+
+        let f = Float(side)
+        let e = Entry(uv: SIMD4(Float(x + 1) / f, Float(y + 1) / f, Float(w - 2) / f, Float(h - 2) / f), size: size, anchor: anchor)
+        entries[key] = e
+        x += w
+        rowHeight = max(rowHeight, h)
+        return e
+    }
+}
+
+// MARK: - The sprites
+
+/// How each kind of mark is drawn. Sizes are in points.
+enum Sprites {
+    static let chipSize: CGFloat = 24        // our resting pins
+    static let appleSize: CGFloat = 22       // Apple's places, as Apple draws them
+    static let balloonHead: CGFloat = 40     // selected
+    static let balloonTip: CGFloat = 12
+    static let labelFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
+    static let labelWidth: CGFloat = 110
+    private static let shadowPad: CGFloat = 4
+
+    /// Our pin: top-lit neutral gradient, 2pt ring (white on the light map, deep navy on the dark one).
+    static func chip(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool) -> SpriteAtlas.Entry? {
+        let d = chipSize, pad = shadowPad, side = d + pad * 2
+        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)", size: CGSize(width: side, height: side),
+                            anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
+            let outer = CGRect(x: pad, y: pad, width: d, height: d)
+            ctx.setAlpha(closed ? 0.5 : 1)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 3, color: UIColor(white: 0, alpha: dark ? 0.45 : 0.3).cgColor)
+            ctx.setFillColor(ring(dark).cgColor)
+            ctx.fillEllipse(in: outer)
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            gradient(in: outer.insetBy(dx: 2, dy: 2), colors: neutral(dark), ctx: ctx)
+            drawEmoji(emoji, size: 10.5, center: CGPoint(x: side / 2, y: side / 2))
+            ctx.endTransparencyLayer()
+        }
+    }
+
+    /// Apple's own place dot: the category's color as a top-lit gradient, white glyph, 2pt ring.
+    static func appleDot(_ atlas: SpriteAtlas, style: ApplePOIStyle, dark: Bool) -> SpriteAtlas.Entry? {
+        let symbol = style.symbol, color = style.color
+        let d = appleSize, pad = shadowPad, side = d + pad * 2
+        return atlas.sprite("apple|\(style.key)|\(dark)", size: CGSize(width: side, height: side),
+                            anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
+            let outer = CGRect(x: pad, y: pad, width: d, height: d)
+            ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 2.5, color: UIColor(white: 0, alpha: 0.3).cgColor)
+            ctx.setFillColor(ring(dark).cgColor)
+            ctx.fillEllipse(in: outer)
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            gradient(in: outer.insetBy(dx: 2, dy: 2), colors: [color.shaded(1.12), color.shaded(0.88)], ctx: ctx)
+            let cfg = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+            if let img = UIImage(systemName: symbol, withConfiguration: cfg)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+                let s = img.size
+                img.draw(in: CGRect(x: (side - s.width) / 2, y: (side - s.height) / 2, width: s.width, height: s.height))
+            }
+        }
+    }
+
+    /// Selected: Apple's balloon shape in the same neutral gradient and ring, tip on the place.
+    static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool) -> SpriteAtlas.Entry? {
+        let h = balloonHead, tip = balloonTip, pad: CGFloat = 6
+        let size = CGSize(width: h + pad * 2, height: h + tip + pad * 2)
+        return atlas.sprite("balloon|\(emoji)|\(dark)", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
+            ctx.translateBy(x: pad, y: pad)
+            let path = balloonPath(head: h, tip: tip)
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 6, color: UIColor(white: 0, alpha: 0.35).cgColor)
+            ctx.addPath(path)
+            ctx.setFillColor(ring(dark).cgColor)
+            ctx.fillPath()
+            ctx.restoreGState()
+            ctx.saveGState()
+            ctx.addPath(path)
+            ctx.clip()
+            gradient(in: CGRect(x: 0, y: 0, width: h, height: h + tip), colors: neutral(dark), ctx: ctx, circle: false)
+            ctx.restoreGState()
+            ctx.addPath(path)
+            ctx.setStrokeColor(ring(dark).cgColor)
+            ctx.setLineWidth(2)
+            ctx.strokePath()
+            drawEmoji(emoji, size: 18, center: CGPoint(x: h / 2, y: h / 2))
+        }
+    }
+
+    /// A map label: semibold 11pt, up to two lines, with a halo in the map's own color.
+    static func label(_ atlas: SpriteAtlas, text: String, color: UIColor, colorKey: String, dark: Bool, centered: Bool) -> SpriteAtlas.Entry? {
+        let para = NSMutableParagraphStyle()
+        para.alignment = centered ? .center : .left
+        para.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [.font: labelFont, .paragraphStyle: para]
+        let bound = (text as NSString).boundingRect(with: CGSize(width: labelWidth, height: 30), options: [.usesLineFragmentOrigin],
+                                                    attributes: attrs, context: nil)
+        let halo: CGFloat = 1.5
+        let size = CGSize(width: ceil(bound.width) + halo * 2 + 1, height: min(ceil(bound.height), 28) + halo * 2)
+        return atlas.sprite("label|\(text)|\(colorKey)|\(dark)|\(centered)", size: size, anchor: .zero) { _ in
+            let box = CGRect(x: halo, y: halo, width: size.width - halo * 2, height: size.height - halo * 2)
+            var haloAttrs = attrs
+            haloAttrs[.foregroundColor] = dark ? UIColor(white: 0.08, alpha: 1) : UIColor.white
+            // A soft halo: the text stamped around a small circle in the map's color, then the text.
+            for i in 0..<12 {
+                let a = CGFloat(i) / 12 * .pi * 2
+                (text as NSString).draw(with: box.offsetBy(dx: cos(a) * halo, dy: sin(a) * halo),
+                                        options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: haloAttrs, context: nil)
+            }
+            var fill = attrs
+            fill[.foregroundColor] = color
+            (text as NSString).draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: fill, context: nil)
+        }
+    }
+
+    // MARK: Pieces
+
+    private static func ring(_ dark: Bool) -> UIColor {
+        dark ? UIColor(red: 0.09, green: 0.11, blue: 0.16, alpha: 1) : .white
+    }
+
+    private static func neutral(_ dark: Bool) -> [UIColor] {
+        dark ? [UIColor(red: 0.27, green: 0.28, blue: 0.31, alpha: 1), UIColor(red: 0.11, green: 0.115, blue: 0.13, alpha: 1)]
+             : [.white, UIColor(red: 0.90, green: 0.90, blue: 0.92, alpha: 1)]
+    }
+
+    /// A top-to-bottom gradient, clipped to a circle unless the caller has already clipped.
+    private static func gradient(in r: CGRect, colors: [UIColor], ctx: CGContext, circle: Bool = true) {
+        ctx.saveGState()
+        if circle { ctx.addEllipse(in: r); ctx.clip() }
+        let g = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors.map(\.cgColor) as CFArray, locations: [0, 1])!
+        ctx.drawLinearGradient(g, start: CGPoint(x: r.midX, y: r.minY), end: CGPoint(x: r.midX, y: r.maxY), options: [])
+        ctx.restoreGState()
+    }
+
+    /// Draws the emoji with its visible pixels centered on `center` (see EmojiFont.inkOffset).
+    private static func drawEmoji(_ emoji: String, size: CGFloat, center: CGPoint) {
+        let s = NSAttributedString(string: emoji, attributes: [.font: EmojiFont.of(size: size)])
+        let b = s.size()
+        let o = EmojiFont.inkOffset(emoji, size: size)
+        s.draw(at: CGPoint(x: center.x - b.width / 2 - o.x, y: center.y - b.height / 2 - o.y))
+    }
+
+    private static func balloonPath(head h: CGFloat, tip: CGFloat) -> CGPath {
+        let r = h / 2
+        let p = CGMutablePath()
+        let spread: CGFloat = .pi / 4.2
+        p.addArc(center: CGPoint(x: r, y: r), radius: r, startAngle: .pi / 2 + spread, endAngle: .pi / 2 - spread, clockwise: false)
+        p.addQuadCurve(to: CGPoint(x: r, y: h + tip), control: CGPoint(x: r + 3, y: h + tip * 0.45))
+        p.addQuadCurve(to: CGPoint(x: r - r * sin(spread), y: r + r * cos(spread)), control: CGPoint(x: r - 3, y: h + tip * 0.45))
+        p.closeSubpath()
+        return p
+    }
+}
+
+extension UIColor {
+    func shaded(_ brightness: CGFloat, saturation sat: CGFloat = 1) -> UIColor {
+        var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
+        getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+        return UIColor(hue: h, saturation: min(1, s * sat), brightness: min(1, v * brightness), alpha: a)
+    }
+}

@@ -1,0 +1,315 @@
+import MapKit
+import MetalKit
+import UIKit
+
+/// Draws every place on the map, ours and Apple's, in one Metal view laid over MKMapView (whose own
+/// places are switched off). Each frame it projects the places to the screen, then lays them out in
+/// priority order so nothing overlaps: a place that would cover one already placed is hidden, and a
+/// name tries the right, the left, then below its place before it's dropped. Places fade in and out
+/// as they're placed or hidden, and the selected one grows into a balloon.
+///
+/// The map can't rotate or tilt (see MapViewController), so projection is a straight scale of the
+/// map's visible rectangle.
+@MainActor
+final class PlaceLayer: MTKView, MTKViewDelegate {
+    enum Mark: Equatable {
+        case ours(Place)
+        case apple(ApplePOI)
+    }
+
+    struct Item {
+        let key: String
+        let mark: Mark
+        let coordinate: CLLocationCoordinate2D
+        let priority: Int
+        let name: String
+    }
+
+    weak var map: MKMapView?
+    /// Called when a place is tapped (nil: empty map).
+    var onTap: ((Mark?) -> Void)?
+
+    /// Our places (search results or saved).
+    private var ours: [Place] = []
+    private var oursAreResults = false
+    private var apple: [ApplePOI] = []
+    /// A selected place that isn't among `ours` (opened from Apple's places or a list row).
+    private var extra: Place?
+    private(set) var selectedKey: String?
+    private var items: [Item] = []
+    private var itemsDirty = true
+
+    // Per-frame state
+    private var alphas: [String: Float] = [:]          // fading, for marks and ("L" + key) names
+    private var selectStart: CFTimeInterval = 0
+    private var lastFrame: CFTimeInterval = 0
+    private var placed: [(key: String, mark: Mark, hit: CGRect)] = []
+
+    private var queue: MTLCommandQueue?
+    private var pipeline: MTLRenderPipelineState?
+    private var atlas: SpriteAtlas?
+
+    init(map: MKMapView) {
+        self.map = map
+        let device = MTLCreateSystemDefaultDevice()
+        super.init(frame: .zero, device: device)
+        isOpaque = false
+        layer.isOpaque = false
+        backgroundColor = .clear
+        clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        colorPixelFormat = .bgra8Unorm
+        framebufferOnly = true
+        isUserInteractionEnabled = false
+        // Draw only when asked (the map moved, data changed) unless something is animating.
+        enableSetNeedsDisplay = true
+        isPaused = true
+        delegate = self
+        guard let device else { return }
+        queue = device.makeCommandQueue()
+        atlas = SpriteAtlas(device: device, scale: UIScreen.main.scale)
+        if let lib = device.makeDefaultLibrary() {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = lib.makeFunction(name: "placeLayerVertex")
+            d.fragmentFunction = lib.makeFunction(name: "placeLayerFragment")
+            let c = d.colorAttachments[0]!
+            c.pixelFormat = colorPixelFormat
+            c.isBlendingEnabled = true
+            c.sourceRGBBlendFactor = .one
+            c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .one
+            c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            pipeline = try? device.makeRenderPipelineState(descriptor: d)
+        }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PlaceLayer, _) in self.atlas?.reset(); self.redraw() }
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    // MARK: Data
+
+    func setOurs(_ places: [Place], results: Bool) {
+        ours = places
+        oursAreResults = results
+        itemsDirty = true
+        redraw()
+    }
+
+    func setApple(_ pois: [ApplePOI]) {
+        apple = pois
+        itemsDirty = true
+        redraw()
+    }
+
+    /// Selects one of our places (or `nil` for none). A place not on the map yet is added for as long
+    /// as it's selected.
+    func select(_ place: Place?) {
+        let key = place.map { "g:" + $0.id }
+        guard key != selectedKey else { return }
+        selectedKey = key
+        extra = place.flatMap { p in ours.contains { $0.id == p.id } ? nil : p }
+        selectStart = CACurrentMediaTime()
+        itemsDirty = true
+        redraw()
+    }
+
+    var shownPlaces: [Place] { ours }
+
+    func redraw() { setNeedsDisplay() }
+
+    private func rebuildItems() {
+        var list: [Item] = []
+        let base = oursAreResults ? 5000 : 4000
+        for p in ours + (extra.map { [$0] } ?? []) {
+            let key = "g:" + p.id
+            let rating = Int((p.rating ?? 3.5) * 100)
+            list.append(Item(key: key, mark: .ours(p), coordinate: p.coordinate,
+                             priority: key == selectedKey ? 100_000 : base + rating, name: p.name))
+        }
+        // Apple's places, minus any that are already ours (same spot, within ~30m).
+        let ourPoints = list.map { MKMapPoint($0.coordinate) }
+        let near = 30 * MKMapPointsPerMeterAtLatitude(map?.region.center.latitude ?? 40.7)
+        for a in apple {
+            let p = MKMapPoint(a.coordinate)
+            if ourPoints.contains(where: { abs($0.x - p.x) < near && abs($0.y - p.y) < near }) { continue }
+            list.append(Item(key: a.key, mark: .apple(a), coordinate: a.coordinate, priority: 2000 + a.style.rank * 300, name: a.name))
+        }
+        // Highest first; ties in a fixed order so nothing flickers between frames.
+        items = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }
+        itemsDirty = false
+    }
+
+    // MARK: Taps
+
+    /// The place under a point in this view, front-most first.
+    func mark(at point: CGPoint) -> Mark? {
+        placed.first { $0.hit.contains(point) }?.mark
+    }
+
+    // MARK: Drawing
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { redraw() }
+
+    func draw(in view: MTKView) {
+        guard let map, let atlas, let pipeline, let queue, let drawable = currentDrawable,
+              let pass = currentRenderPassDescriptor else { return }
+        if itemsDirty { rebuildItems() }
+        let now = CACurrentMediaTime()
+        let dt = Float(min(max(now - lastFrame, 1.0 / 120), 0.05))
+        lastFrame = now
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let bounds = self.bounds
+        // Points to drawable pixels, from the drawable itself (MTKView's own scale factor can disagree).
+        let scale = Float(drawableSize.width / max(bounds.width, 1))
+        let rect = map.visibleMapRect
+        func project(_ c: CLLocationCoordinate2D) -> CGPoint {
+            let p = MKMapPoint(c)
+            return CGPoint(x: (p.x - rect.minX) / rect.width * bounds.width, y: (p.y - rect.minY) / rect.height * bounds.height)
+        }
+
+        atlas.beginFrame()
+        var grid = CollisionGrid(cell: 48)
+        var sprites: [SpriteInstance] = []
+        var newPlaced: [(key: String, mark: Mark, hit: CGRect)] = []
+        var animating = false
+        let selectT = Float(min(1, (now - selectStart) / 0.28))
+        if selectT < 1 { animating = true }
+        let pop = 1 - pow(1 - selectT, 3)   // ease out
+
+        func fade(_ key: String, to target: Float) -> Float {
+            var a = alphas[key] ?? 0
+            a += (target - a) * min(1, dt * 14)
+            if abs(target - a) < 0.02 { a = target } else { animating = true }
+            alphas[key] = a
+            return a
+        }
+        func emit(_ e: SpriteAtlas.Entry, at origin: CGPoint, scale s: CGFloat = 1, alpha: Float) {
+            guard alpha > 0.01 else { return }
+            let w = e.size.width * s, h = e.size.height * s
+            let x = origin.x - e.anchor.x * s, y = origin.y - e.anchor.y * s
+            sprites.append(SpriteInstance(rect: SIMD4(Float(x) * scale, Float(y) * scale, Float(w) * scale, Float(h) * scale),
+                                          uv: e.uv, alpha: alpha))
+        }
+
+        let margin: CGFloat = 80
+        let visible = bounds.insetBy(dx: -margin, dy: -margin)
+        for item in items {
+            let pt = project(item.coordinate)
+            guard visible.contains(pt) else { alphas[item.key] = nil; alphas["L" + item.key] = nil; continue }
+            let selected = item.key == selectedKey
+
+            // The mark itself, and the box it claims.
+            let iconBox: CGRect
+            let sprite: SpriteAtlas.Entry?
+            var labelColor = Theme.Color.textPrimary.resolvedColor(with: traitCollection)
+            var labelKey = "primary"
+            switch item.mark {
+            case .ours(let p):
+                if selected {
+                    sprite = Sprites.balloon(atlas, emoji: p.emoji, dark: dark)
+                    let h = Sprites.balloonHead
+                    iconBox = CGRect(x: pt.x - h / 2, y: pt.y - h - Sprites.balloonTip, width: h, height: h + Sprites.balloonTip)
+                } else {
+                    sprite = Sprites.chip(atlas, emoji: p.emoji, dark: dark, closed: p.closedForGood == true)
+                    let d = Sprites.chipSize
+                    iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
+                }
+                if p.closedForGood == true { labelColor = Theme.Color.textTertiary.resolvedColor(with: traitCollection); labelKey = "tertiary" }
+            case .apple(let a):
+                let style = a.style
+                sprite = Sprites.appleDot(atlas, style: style, dark: dark)
+                let d = Sprites.appleSize
+                iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
+                labelColor = style.labelColor(dark: dark)
+                labelKey = "apple-" + style.key
+            }
+            guard let sprite else { continue }
+
+            // Hidden if it would cover something already placed (the selected one always shows).
+            let fits = selected || grid.isFree(iconBox.insetBy(dx: -2, dy: -2))
+            let a = fade(item.key, to: fits ? 1 : 0)
+            if selected {
+                emit(sprite, at: pt, scale: CGFloat(0.6 + 0.4 * pop), alpha: max(a, 0.3 + 0.7 * pop))
+            } else {
+                emit(sprite, at: pt, alpha: a)
+            }
+            guard fits else { _ = fade("L" + item.key, to: 0); continue }
+            grid.insert(iconBox)
+
+            // The name: right of the mark, else left, else below (selected: always below).
+            var labelBox: CGRect?
+            if let label = Sprites.label(atlas, text: item.name, color: labelColor, colorKey: labelKey, dark: dark, centered: selected) {
+                let size = label.size
+                let candidates: [CGPoint] = selected
+                    ? [CGPoint(x: pt.x - size.width / 2, y: pt.y + 2)]
+                    : [CGPoint(x: iconBox.maxX + 1, y: pt.y - size.height / 2),
+                       CGPoint(x: iconBox.minX - 1 - size.width, y: pt.y - size.height / 2),
+                       CGPoint(x: pt.x - size.width / 2, y: iconBox.maxY)]
+                for origin in candidates {
+                    let box = CGRect(origin: origin, size: size)
+                    if selected || grid.isFree(box.insetBy(dx: 1, dy: 1)) { labelBox = box; break }
+                }
+                let la = fade("L" + item.key, to: labelBox == nil ? 0 : 1)
+                if let box = labelBox {
+                    grid.insert(box.insetBy(dx: 1, dy: 1))
+                    emit(label, at: box.origin, alpha: min(la, a))
+                }
+            }
+            newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: -8, dy: -8).union(labelBox ?? iconBox)))
+        }
+        placed = newPlaced
+
+        // Front-most last: the list is highest priority first, so draw it reversed.
+        sprites.reverse()
+        guard let cmd = queue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
+        if !sprites.isEmpty {
+            enc.setRenderPipelineState(pipeline)
+            let buf = device!.makeBuffer(bytes: sprites, length: MemoryLayout<SpriteInstance>.stride * sprites.count)
+            enc.setVertexBuffer(buf, offset: 0, index: 0)
+            var vp = SIMD2(Float(drawableSize.width), Float(drawableSize.height))
+            enc.setVertexBytes(&vp, length: MemoryLayout<SIMD2<Float>>.size, index: 1)
+            enc.setFragmentTexture(atlas.texture, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: sprites.count)
+        }
+        enc.endEncoding()
+        cmd.present(drawable)
+        cmd.commit()
+
+        // Keep drawing while anything fades or grows; otherwise wait to be asked.
+        if animating != !isPaused {
+            isPaused = !animating
+            enableSetNeedsDisplay = !animating
+        }
+    }
+}
+
+/// Must match `Sprite` in PlaceLayer.metal.
+private struct SpriteInstance {
+    var rect: SIMD4<Float>
+    var uv: SIMD4<Float>
+    var alpha: Float
+}
+
+/// Boxes already placed this frame, bucketed by screen area so each check only looks nearby.
+private struct CollisionGrid {
+    let cell: CGFloat
+    private var buckets: [Int: [CGRect]] = [:]
+
+    init(cell: CGFloat) { self.cell = cell }
+
+    private func cells(_ r: CGRect) -> [Int] {
+        let x0 = Int(floor(r.minX / cell)), x1 = Int(floor(r.maxX / cell))
+        let y0 = Int(floor(r.minY / cell)), y1 = Int(floor(r.maxY / cell))
+        var out: [Int] = []
+        for x in x0...x1 { for y in y0...y1 { out.append(x &* 73_856_093 ^ y &* 19_349_663) } }
+        return out
+    }
+
+    func isFree(_ r: CGRect) -> Bool {
+        for c in cells(r) { if buckets[c]?.contains(where: { $0.intersects(r) }) == true { return false } }
+        return true
+    }
+
+    mutating func insert(_ r: CGRect) {
+        for c in cells(r) { buckets[c, default: []].append(r) }
+    }
+}
