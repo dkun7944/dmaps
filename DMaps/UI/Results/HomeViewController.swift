@@ -10,7 +10,11 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     /// Opened, the field gets its own soft fill and drops a little to clear the grabber.
     static let pad: CGFloat = 14
     static let collapsedPad: CGFloat = 7
-    static let openTop: CGFloat = 16
+    /// Open, the field sits the same distance from the sheet's left, right and top edges (clearing the
+    /// grabber); collapsed it's `collapsedPad` all round. Between, it follows the sheet.
+    static let openPad: CGFloat = 16
+    private var openness: CGFloat = 0
+    private var closeShown = false
     static let fieldHeight: CGFloat = 48
     static var collapsedHeight: CGFloat { collapsedPad * 2 + fieldHeight }
     private lazy var fieldTop = fieldBox.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.collapsedPad)
@@ -18,8 +22,12 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
 
     let field = SearchField()
     private let fieldBox = UIView()
+    /// While typing: a round X beside the field, in place of a Cancel button.
     private let cancel = UIButton(configuration: .plain())
+    private lazy var fieldLeading = fieldBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.collapsedPad)
     private lazy var fieldTrailing = fieldBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Self.collapsedPad)
+    private lazy var cancelTrailing = cancel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Self.collapsedPad)
+    private static let closeGap: CGFloat = 8
     private let table = UITableView(frame: .zero, style: .plain)
 
     private static let quick: [(String, String)] = [
@@ -72,11 +80,13 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         fieldBox.addSubview(field)
 
         var c = UIButton.Configuration.plain()
-        c.title = "Cancel"
-        c.baseForegroundColor = Theme.Color.accent
-        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: Self.pad)
-        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = Theme.Font.body; return a }
+        c.image = Theme.symbol("xmark", size: 16, weight: .semibold)
+        c.baseForegroundColor = UIColor { $0.userInterfaceStyle == .dark ? .white : UIColor(white: 0.25, alpha: 1) }
+        c.background.backgroundColor = fieldFill
+        c.background.cornerRadius = Self.fieldHeight / 2
+        c.contentInsets = .zero
         cancel.configuration = c
+        cancel.accessibilityLabel = "Cancel"
         cancel.alpha = 0
         cancel.addAction(UIAction { [weak self] _ in self?.cancelTyping() }, for: .touchUpInside)
         cancel.translatesAutoresizingMaskIntoConstraints = false
@@ -95,15 +105,17 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
 
         NSLayoutConstraint.activate([
             fieldTop,
-            fieldBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.collapsedPad),
+            fieldLeading,
             fieldTrailing,
             fieldBox.heightAnchor.constraint(equalToConstant: Self.fieldHeight),
             field.leadingAnchor.constraint(equalTo: fieldBox.leadingAnchor, constant: 6),
             field.trailingAnchor.constraint(equalTo: fieldBox.trailingAnchor, constant: -10),
             field.topAnchor.constraint(equalTo: fieldBox.topAnchor),
             field.bottomAnchor.constraint(equalTo: fieldBox.bottomAnchor),
-            cancel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            cancelTrailing,
             cancel.centerYAnchor.constraint(equalTo: fieldBox.centerYAnchor),
+            cancel.widthAnchor.constraint(equalToConstant: Self.fieldHeight),
+            cancel.heightAnchor.constraint(equalToConstant: Self.fieldHeight),
             table.topAnchor.constraint(equalTo: fieldBox.bottomAnchor, constant: Theme.Space.s),
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -126,7 +138,18 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         guard isViewLoaded else { return }
         fieldBox.backgroundColor = p <= 0.01 ? .clear : fieldFill.resolvedColor(with: traitCollection).withAlphaComponent(
             fieldFill.resolvedColor(with: traitCollection).cgColor.alpha * p)
-        fieldTop.constant = Self.collapsedPad + (Self.openTop - Self.collapsedPad) * p
+        openness = p
+        applyInsets()
+    }
+
+    /// Equal space left, right and top for the sheet's openness; the X (while typing) takes its place
+    /// at the right edge and the field ends a gap before it.
+    private func applyInsets() {
+        let edge = Self.collapsedPad + (Self.openPad - Self.collapsedPad) * openness
+        fieldTop.constant = edge
+        fieldLeading.constant = edge
+        cancelTrailing.constant = -edge
+        fieldTrailing.constant = -(edge + (closeShown ? Self.fieldHeight + Self.closeGap : 0))
     }
 
     // MARK: Typing
@@ -157,7 +180,8 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
 
     /// Focus: Cancel comes in and the glass and placeholder slide from the middle to the left, together.
     private func setCancelShown(_ shown: Bool) {
-        fieldTrailing.constant = shown ? -(cancel.intrinsicContentSize.width) : -Self.collapsedPad
+        closeShown = shown
+        applyInsets()
         field.centered = !shown && (field.text ?? "").isEmpty
         UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction]) {
