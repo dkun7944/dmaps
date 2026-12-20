@@ -288,13 +288,14 @@ final class SheetView: UIView {
         super.layoutSubviews()
         clip.bringSubviewToFront(grabber)
         let bottom = max(Theme.Radius.xl, Chrome.displayCornerRadius - SheetController.inset)
-        // Collapsed it's a capsule around the search bar; opening it eases the top into the 26pt corners
-        // over the first 80pt, and fades the grabber in.
+        // The top corners stay concentric with the search bar and X: the bar's radius plus the gap around
+        // it, which follows the sheet as it opens (7pt collapsed, a capsule; 16pt open, 40pt corners).
+        // The grabber fades in over the same first 80pt.
         let open = max(0, min(1, (bounds.height - SheetController.peekHeight) / 80))
-        let capsule = min(bottom, bounds.height / 2)
-        let top = capsule + (Theme.Radius.xl - capsule) * open
+        let gap = HomeViewController.collapsedPad + (HomeViewController.openPad - HomeViewController.collapsedPad) * open
+        let top = HomeViewController.fieldHeight / 2 + gap
         grabber.alpha = open
-        let path = Self.path(in: bounds, top: top, bottom: bottom)
+        let path = Self.path(in: bounds, top: top, bottom: min(bottom, bounds.height - top))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shape.path = path
