@@ -85,6 +85,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     required init(coder: NSCoder) { fatalError() }
 
+    /// Size of a crowded-out pin of ours, relative to the full pin.
+    static let miniScale: CGFloat = 0.5
+
     /// See-through in probe runs (DMAPS_PROBE=1), so MapKit's reference dots show under our pins.
     private static let probeAlpha: Float = ProcessInfo.processInfo.environment["DMAPS_PROBE"] == "1" ? 0.35 : 1
 
@@ -211,8 +214,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             // The mark itself, and the box it claims.
             let iconBox: CGRect
             let sprite: SpriteAtlas.Entry?
-            var labelColor = Theme.Color.textPrimary.resolvedColor(with: traitCollection)
-            var labelKey = "primary"
+            // One subtle stock color for every name: muted light gray on the dark map, muted dark gray on the light one.
+            var labelColor = dark ? UIColor(red: 0.80, green: 0.82, blue: 0.86, alpha: 1) : UIColor(red: 0.29, green: 0.30, blue: 0.33, alpha: 1)
+            var labelKey = "stock"
             switch item.mark {
             case .ours(let p):
                 if selected {
@@ -224,30 +228,37 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     let d = Sprites.chipSize
                     iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
                 }
-                // Names take Apple's colors for the same kind of place.
-                let style = ApplePOIStyle(p.poiCategory)
-                labelColor = style.labelColor(dark: dark)
-                labelKey = "apple-" + style.key
                 if p.closedForGood == true { labelColor = Theme.Color.textTertiary.resolvedColor(with: traitCollection); labelKey = "tertiary" }
             case .apple(let a):
                 let style = a.style
                 sprite = Sprites.appleDot(atlas, style: style, dark: dark)
                 let d = Sprites.appleSize
                 iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
-                labelColor = style.labelColor(dark: dark)
-                labelKey = "apple-" + style.key
             }
             guard let sprite else { continue }
 
             // Hidden if it would cover something already placed (the selected one always shows).
             let fits = selected || grid.isFree(iconBox.insetBy(dx: -2, dy: -2))
-            let a = fade(item.key, to: fits ? 1 : 0)
+            // Our places never disappear: one with no room shrinks to a mini dot (as Apple Maps does)
+            // and only its name gives way. Apple's places without room fade out.
+            let ours: Bool = { if case .ours = item.mark { return true } else { return false } }()
+            let a = fade(item.key, to: fits || ours ? 1 : 0)
+            let mini = ours && !selected ? fade("M" + item.key, to: fits ? 0 : 1) : 0
             if selected {
                 emit(sprite, at: pt, scale: CGFloat(0.6 + 0.4 * pop), alpha: max(a, 0.3 + 0.7 * pop))
             } else {
-                emit(sprite, at: pt, alpha: a)
+                emit(sprite, at: pt, scale: 1 - (1 - Self.miniScale) * CGFloat(mini), alpha: a)
             }
-            guard fits else { _ = fade("L" + item.key, to: 0); continue }
+            guard fits else {
+                _ = fade("L" + item.key, to: 0)
+                if ours {
+                    let m = iconBox.width * Self.miniScale
+                    let box = CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)
+                    grid.insert(box)
+                    newPlaced.append((item.key, item.mark, box.insetBy(dx: -6, dy: -6)))
+                }
+                continue
+            }
             grid.insert(iconBox)
 
             // The name: right of the mark, else left, else below (selected: always below).

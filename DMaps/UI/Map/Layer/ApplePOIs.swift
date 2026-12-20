@@ -56,13 +56,6 @@ struct ApplePOIStyle {
         self.rank = rank
     }
 
-    /// Label color, measured off Apple's own labels: on the dark map a soft, desaturated tint of the
-    /// category color (gold #E4CE6E, pink #F58BD3, green #6CA96D); on the light map a deeper shade
-    /// (#906B09, #B83882, #49945F).
-    func labelColor(dark: Bool) -> UIColor {
-        dark ? color.shaded(0.94, saturation: 0.58) : color.shaded(0.70, saturation: 0.98)
-    }
-
     /// Apple's dot fill: vivid on the light map; on the dark map the softened tint, with a dark glyph.
     func dotGradient(dark: Bool) -> [UIColor] {
         dark ? [color.shaded(0.95, saturation: 0.6), color.shaded(0.72, saturation: 0.75)]
@@ -70,31 +63,6 @@ struct ApplePOIStyle {
     }
 
     func glyphColor(dark: Bool) -> UIColor { dark ? color.shaded(0.2, saturation: 0.8) : .white }
-}
-
-extension Place {
-    /// The Apple category closest to Google's type, so our names take the same colors as Apple's.
-    var poiCategory: MKPointOfInterestCategory? {
-        let all = ([primaryType] + (types ?? []).map(Optional.some)).compactMap { $0 }
-        let nightlife: Set<String> = ["bar", "pub", "irish_pub", "night_club", "brewery", "brewpub", "beer_hall", "beer_garden",
-                                      "winery", "karaoke", "speakeasy", "distillery", "cidery", "cocktail_bar", "wine_bar"]
-        if let t = primaryType, nightlife.contains(t) || (t.hasSuffix("_bar") && t != "snack_bar") { return .nightlife }
-        func any(_ words: [String]) -> Bool { all.contains { t in words.contains { t.contains($0) } } }
-        if any(["coffee", "cafe", "tea_house"]) && !any(["restaurant"]) { return .cafe }
-        if any(["bakery", "bagel", "donut", "dessert", "ice_cream"]) && !any(["restaurant"]) { return .bakery }
-        if any(["restaurant", "food", "diner", "deli", "sandwich", "meal_"]) { return .restaurant }
-        if any(["park", "garden", "hiking"]) { return .park }
-        if any(["museum", "gallery"]) { return .museum }
-        if any(["theater", "theatre", "concert", "venue"]) { return .theater }
-        if any(["hotel", "lodging", "motel", "hostel"]) { return .hotel }
-        if any(["gym", "fitness", "yoga", "climbing"]) { return .fitnessCenter }
-        if any(["pharmacy", "drugstore"]) { return .pharmacy }
-        if any(["hospital", "doctor", "clinic"]) { return .hospital }
-        if any(["library"]) { return .library }
-        if any(["station", "transit"]) { return .publicTransport }
-        if any(["store", "shop", "market", "mall", "salon", "barber"]) { return .store }
-        return nil
-    }
 }
 
 /// Fetches Apple's places for the visible area and keeps them, so panning back is instant.

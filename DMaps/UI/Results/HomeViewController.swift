@@ -6,16 +6,21 @@ import UIKit
 final class HomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
     weak var sheet: SheetController?
 
-    /// Space above and below the search bar; with the bar's height it sets the collapsed sheet's height.
+    /// Collapsed, the sheet itself is the search bar: the field sits on the frost with a small margin.
+    /// Opened, the field gets its own soft fill and drops a little to clear the grabber.
     static let pad: CGFloat = 14
+    static let collapsedPad: CGFloat = 7
+    static let openTop: CGFloat = 16
     static let fieldHeight: CGFloat = 48
-    static var collapsedHeight: CGFloat { pad * 2 + fieldHeight }
+    static var collapsedHeight: CGFloat { collapsedPad * 2 + fieldHeight }
+    private lazy var fieldTop = fieldBox.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.collapsedPad)
+    private let fieldFill = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.1) : UIColor(white: 0, alpha: 0.06) }
 
     let field = SearchField()
     private let fieldBox = UIView()
     private let cancel = UIButton(configuration: .plain())
-    private lazy var fieldTrailing = fieldBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Self.pad)
-    private let table = UITableView(frame: .zero, style: .grouped)
+    private lazy var fieldTrailing = fieldBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Self.collapsedPad)
+    private let table = UITableView(frame: .zero, style: .plain)
 
     private static let quick: [(String, String)] = [
         ("Coffee", "cup.and.saucer"), ("Food", "fork.knife"), ("Bars", "wineglass"),
@@ -36,13 +41,17 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         view.backgroundColor = .clear
 
         // Search bar: a soft filled capsule, as in Apple Maps.
-        fieldBox.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.1) : UIColor(white: 0, alpha: 0.06) }
+        fieldBox.backgroundColor = .clear
         fieldBox.layer.cornerRadius = Self.fieldHeight / 2
         fieldBox.layer.cornerCurve = .continuous
         fieldBox.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(fieldBox)
 
         field.font = Theme.Font.body
+        // No built-in rounded background: the sheet (collapsed) or fieldBox (open) is the bar.
+        field.borderStyle = .none
+        field.background = UIImage()
+        field.backgroundColor = .clear
         field.textColor = Theme.Color.textPrimary
         field.attributedPlaceholder = NSAttributedString(string: "Search Maps", attributes: [
             .font: Theme.Font.body, .foregroundColor: Theme.Color.textTertiary,
@@ -84,8 +93,8 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         view.addSubview(table)
 
         NSLayoutConstraint.activate([
-            fieldBox.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.pad),
-            fieldBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.pad),
+            fieldTop,
+            fieldBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.collapsedPad),
             fieldTrailing,
             fieldBox.heightAnchor.constraint(equalToConstant: Self.fieldHeight),
             field.leadingAnchor.constraint(equalTo: fieldBox.leadingAnchor, constant: 6),
@@ -109,6 +118,14 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         rebuild()   // recents may have changed
+    }
+
+    /// 0 collapsed … 1 open: the field's fill fades in and it moves down to clear the grabber.
+    func setOpenness(_ p: CGFloat) {
+        guard isViewLoaded else { return }
+        fieldBox.backgroundColor = p <= 0.01 ? .clear : fieldFill.resolvedColor(with: traitCollection).withAlphaComponent(
+            fieldFill.resolvedColor(with: traitCollection).cgColor.alpha * p)
+        fieldTop.constant = Self.collapsedPad + (Self.openTop - Self.collapsedPad) * p
     }
 
     // MARK: Typing
@@ -138,7 +155,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     private func setCancelShown(_ shown: Bool) {
-        fieldTrailing.constant = shown ? -(cancel.intrinsicContentSize.width) : -Self.pad
+        fieldTrailing.constant = shown ? -(cancel.intrinsicContentSize.width) : -Self.collapsedPad
         UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
             self.cancel.alpha = shown ? 1 : 0
             self.view.layoutIfNeeded()
@@ -239,13 +256,9 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         c.imageToTextPadding = 12
         c.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 11, leading: Theme.Space.l + 2, bottom: 11, trailing: Theme.Space.l + 2)
         cell.contentConfiguration = c
-        cell.backgroundColor = .clear
-        var bg = UIBackgroundConfiguration.clear()
-        bg.backgroundColor = .clear
-        cell.backgroundConfiguration = bg
-        let sel = UIView()
-        sel.backgroundColor = Theme.Color.textPrimary.withAlphaComponent(0.06)
-        cell.selectedBackgroundView = sel
+        // Fully see-through rows on the frost. (The grouped style painted its own white section
+        // backgrounds whatever the cells said, so the table is plain.)
+        cell.clearListBackground(highlight: Theme.Color.textPrimary.withAlphaComponent(0.06))
         return cell
     }
 

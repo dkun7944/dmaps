@@ -136,10 +136,7 @@ final class PlaceCell: UITableViewCell {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear
-        let bg = UIView()
-        bg.backgroundColor = Theme.Color.selection
-        selectedBackgroundView = bg
+        clearListBackground(highlight: Theme.Color.selection)
 
         thumb.contentMode = .scaleAspectFill
         thumb.clipsToBounds = true

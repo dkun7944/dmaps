@@ -126,11 +126,17 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         }
     }
 
+    /// 0 at the collapsed search bar, 1 once the sheet is 80pt taller.
+    private var openness: CGFloat {
+        max(0, min(1, (top(for: .peek) - topConstraint.constant) / 80))
+    }
+
     private func move(to d: Detent, velocity: CGFloat) {
         guard let host = map?.view else { return }
         detent = d
         if d != .large { nav.view.endEditing(true) }
         topConstraint.constant = top(for: d)
+        home.setOpenness(openness)
         map?.sheetTopChanged(topConstraint.constant, animated: true)
         let distance = abs(container.frame.minY - topConstraint.constant)
         let spring = UISpringTimingParameters(dampingRatio: 0.88,
@@ -189,6 +195,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             // Resist past the top stop.
             if next < large { next = large - (large - next) * 0.3 }
             topConstraint.constant = max(next, large - 24)
+            home.setOpenness(openness)
             host.layoutIfNeeded()
             map?.sheetTopChanged(topConstraint.constant, animated: false)
             if let s = scroll { s.contentOffset.y = -s.adjustedContentInset.top }

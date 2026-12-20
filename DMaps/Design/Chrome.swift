@@ -881,3 +881,16 @@ private final class MenuRow: UIControl {
     required init?(coder: NSCoder) { fatalError() }
     override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? Theme.Color.selection.withAlphaComponent(0.6) : .clear } }
 }
+
+extension UITableViewCell {
+    /// See-through on the sheet's frost, tinted only while pressed. A background configuration,
+    /// since iOS ignores a plain backgroundColor when the list style supplies its own.
+    func clearListBackground(highlight: UIColor) {
+        backgroundColor = .clear
+        configurationUpdateHandler = { cell, state in
+            var bg = UIBackgroundConfiguration.clear()
+            bg.backgroundColor = state.isHighlighted || state.isSelected ? highlight : .clear
+            cell.backgroundConfiguration = bg
+        }
+    }
+}

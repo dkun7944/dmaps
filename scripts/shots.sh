@@ -7,7 +7,10 @@ UDID=${SIM_UDID:-$(xcrun simctl list devices | grep -m1 "DMapsShots" | grep -oE 
 if [ -z "$UDID" ]; then UDID=$(xcrun simctl create DMapsShots "iPhone 17 Pro"); fi
 cd "$(dirname $0)/.."
 xcodegen generate -q
-xcodebuild -project DMaps.xcodeproj -scheme DMaps -destination "id=$UDID" -derivedDataPath build -quiet build 2>&1 | grep -E "error" || true
+# Stop on a failed build, rather than screenshotting the last good one.
+if ! LOG=$(xcodebuild -project DMaps.xcodeproj -scheme DMaps -destination "id=$UDID" -derivedDataPath build -quiet build 2>&1); then
+  echo "$LOG" | grep -E "error" ; exit 1
+fi
 xcrun simctl boot $UDID 2>/dev/null || true
 xcrun simctl ui $UDID appearance $MODE
 xcrun simctl location $UDID set 40.7268,-73.9840 2>/dev/null || true
