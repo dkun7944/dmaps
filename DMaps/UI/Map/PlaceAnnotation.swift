@@ -25,10 +25,10 @@ final class PlaceAnnotationView: MKAnnotationView {
         let root = ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? ""
         let url = URL(fileURLWithPath: root + "/System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc")
         if let d = (CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor])?.first {
-            return CTFontCreateWithFontDescriptor(d, 12, nil) as UIFont
+            return CTFontCreateWithFontDescriptor(d, 10.5, nil) as UIFont
         }
         #endif
-        return .systemFont(ofSize: 12)
+        return .systemFont(ofSize: 10.5)
     }()
 
     // Resting dot
@@ -98,7 +98,7 @@ final class PlaceAnnotationView: MKAnnotationView {
         balloonRing.fillColor = nil
         balloonRing.lineWidth = 2
         balloon.layer.addSublayer(balloonRing)
-        balloonEmoji.font = Self.emojiFont.withSize(21)
+        balloonEmoji.font = Self.emojiFont.withSize(18)
         balloonEmoji.textAlignment = .center
         balloonEmoji.frame = CGRect(x: 0, y: -1, width: h, height: h)
         balloon.addSubview(balloonEmoji)
