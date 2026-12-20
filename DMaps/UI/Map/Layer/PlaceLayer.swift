@@ -152,7 +152,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     && (o.name == n || o.name.hasPrefix(n) || n.hasPrefix(o.name))
             }
             if dup { continue }
-            list.append(Item(key: a.key, mark: .apple(a), coordinate: a.coordinate, priority: 2000 + a.style.rank * 300, name: a.name))
+            list.append(Item(key: a.key, mark: .apple(a), coordinate: a.coordinate, priority: 2000 + a.style.rank * 300 + Int(a.prominence * 400), name: a.name))
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.
         items = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }

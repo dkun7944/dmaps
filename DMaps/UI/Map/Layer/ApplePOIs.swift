@@ -7,6 +7,11 @@ struct ApplePOI: Hashable {
     let name: String
     let coordinate: CLLocationCoordinate2D
     let category: MKPointOfInterestCategory?
+    /// How high Apple ranked it among its kind for the area (1 = first), our stand-in for how well known it is.
+    var prominence: Double = 0
+    /// The widest map span (latitude degrees) at which it made Apple's top results: zoomed out further
+    /// it hides, as minor places do on Apple's map.
+    var visibleUpTo: Double = 0
 
     static func == (a: ApplePOI, b: ApplePOI) -> Bool { a.key == b.key }
     func hash(into h: inout Hasher) { h.combine(key) }
@@ -58,79 +63,68 @@ struct ApplePOIStyle {
 }
 
 /// Fetches Apple's places for the visible area and keeps them, so panning back is instant.
+///
+/// Apple's map shows its best-known places first and more as you zoom in, but MapKit doesn't say how a
+/// place ranks. Its text search does rank: "restaurant" over an area returns that area's top 25 by
+/// Apple's own relevance (MKLocalPointsOfInterestRequest just returns the ~50 nearest the middle). So
+/// each area is searched by category, a place's spot in the list becomes its prominence, and it's
+/// shown only at zooms where it made the list.
 @MainActor
 final class ApplePOIStore {
     private(set) var all: [String: ApplePOI] = [:]
     private var task: Task<Void, Never>?
-    private var fetched: [MKMapRect] = []
-    private var fetchedLandmarks: [MKMapRect] = []
-
-    /// Places that anchor a map, wanted even where shops and restaurants are dense.
-    private static let landmarks = MKPointOfInterestFilter(including: [
-        .park, .nationalPark, .museum, .publicTransport, .theater, .library, .university, .stadium,
-        .zoo, .aquarium, .amusementPark, .landmark, .musicVenue, .castle, .beach,
-    ])
+    /// Areas already searched, per query, with the span they were searched at.
+    private var fetched: [String: [(rect: MKMapRect, span: Double)]] = [:]
     var onChange: (() -> Void)?
 
-    /// Apple's places only make sense up close: past a neighborhood's width they'd just be noise.
-    static let maxSpan = 0.03
+    static let maxSpan = 0.06
+
+    /// What Apple's map labels, as searches: food and drink, then the places that anchor a map.
+    private static let queries = ["restaurant", "bar", "coffee", "bakery", "things to do", "park", "museum",
+                                  "subway station", "hospital", "school", "store"]
+    /// How many of each search's top results show at the zoom it was made at; the rest wait until the
+    /// map is zoomed in about twice as far.
+    private static let topPerQuery = 8
 
     func load(_ region: MKCoordinateRegion) {
         guard region.span.latitudeDelta < Self.maxSpan else { return }
-        let rect = Self.mapRect(region)
-        // Already covered by earlier fetches: nothing to do.
-        if fetched.contains(where: { $0.contains(rect) }) && fetchedLandmarks.contains(where: { $0.contains(rect) }) { return }
         task?.cancel()
         task = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))   // wait for the map to settle
             guard !Task.isCancelled else { return }
-            // A little beyond the screen, so short pans don't need another fetch. Apple returns only the
-            // ~50 places nearest the middle of a request, so the area goes in 4×4 tiles to cover it all,
-            // plus one request for landmarks (parks, museums, transit…), which the busy tiles crowd out.
+            // A little beyond the screen, so short pans don't need another search.
             var r = region
-            r.span.latitudeDelta *= 1.6; r.span.longitudeDelta *= 1.6
-            let n = 4
-            let dLat = r.span.latitudeDelta / Double(n), dLon = r.span.longitudeDelta / Double(n)
-            var tiles: [MKCoordinateRegion] = []
-            for row in 0..<n { for col in 0..<n {
-                let c = CLLocationCoordinate2D(latitude: r.center.latitude + (Double(row) - Double(n - 1) / 2) * dLat,
-                                               longitude: r.center.longitude + (Double(col) - Double(n - 1) / 2) * dLon)
-                tiles.append(MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: dLat, longitudeDelta: dLon)))
-            } }
-            // Middle tile first: it's what's on screen.
-            tiles.sort { abs($0.center.latitude - r.center.latitude) + abs($0.center.longitude - r.center.longitude)
-                       < abs($1.center.latitude - r.center.latitude) + abs($1.center.longitude - r.center.longitude) }
-            var jobs: [(MKCoordinateRegion, MKPointOfInterestFilter, Bool)] = [(r, Self.landmarks, true)]
-            jobs += tiles.map { ($0, .includingAll, false) }
-            for (tile, filter, isLandmarks) in jobs {
+            r.span.latitudeDelta *= 1.4; r.span.longitudeDelta *= 1.4
+            let rect = Self.mapRect(r), span = r.span.latitudeDelta
+            for q in Self.queries {
                 guard let self, !Task.isCancelled else { return }
-                let tr = Self.mapRect(tile)
-                let done = isLandmarks ? self.fetchedLandmarks : self.fetched
-                if done.contains(where: { $0.contains(tr) }) { continue }
-                let req = MKLocalPointsOfInterestRequest(coordinateRegion: tile)
-                req.pointOfInterestFilter = filter
+                // Covered if searched before over an area containing this one at about this zoom
+                // (a much wider search doesn't count: zoomed in, the area's top places go deeper).
+                if self.fetched[q, default: []].contains(where: { $0.rect.contains(rect) && $0.span < span * 1.6 }) { continue }
+                let req = MKLocalSearch.Request()
+                req.naturalLanguageQuery = q
+                req.region = r
+                req.regionPriority = .required
+                req.resultTypes = .pointOfInterest
                 let resp: MKLocalSearch.Response
                 do { resp = try await MKLocalSearch(request: req).start() } catch {
-                    // Apple caps requests per minute: on a throttle, stop and let the next map move retry
-                    // (nothing is marked fetched).
+                    // Apple caps requests per minute: on a throttle, stop and let the next map move retry.
                     if (error as? MKError)?.code == .loadingThrottled { return }
                     continue
                 }
                 guard !Task.isCancelled else { return }
-                for item in resp.mapItems {
-                    // Uncategorized results are mostly offices and services, which Apple's map doesn't show.
+                let n = Double(max(resp.mapItems.count, 1))
+                for (i, item) in resp.mapItems.enumerated() {
                     guard let name = item.name, !name.isEmpty, item.pointOfInterestCategory != nil else { continue }
                     let c = item.placemark.coordinate
-                    let key = "a:\(name)|\(Int(c.latitude * 1e5))|\(Int(c.longitude * 1e5))"
-                    self.all[key] = ApplePOI(key: key, name: name, coordinate: c, category: item.pointOfInterestCategory)
+                    let key = "a:\(name)|\(Int(c.latitude * 1e4))|\(Int(c.longitude * 1e4))"
+                    var poi = self.all[key] ?? ApplePOI(key: key, name: name, coordinate: c, category: item.pointOfInterestCategory)
+                    poi.prominence = max(poi.prominence, 1 - Double(i) / n)
+                    poi.visibleUpTo = max(poi.visibleUpTo, i < Self.topPerQuery ? span : span / 2)
+                    self.all[key] = poi
                 }
-                if isLandmarks {
-                    self.fetchedLandmarks.append(tr)
-                    if self.fetchedLandmarks.count > 40 { self.fetchedLandmarks.removeFirst() }
-                } else {
-                    self.fetched.append(tr)
-                    if self.fetched.count > 300 { self.fetched.removeFirst() }
-                }
+                self.fetched[q, default: []].append((rect, span))
+                if self.fetched[q]!.count > 60 { self.fetched[q]!.removeFirst() }
                 self.onChange?()
             }
         }

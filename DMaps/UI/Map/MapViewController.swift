@@ -45,7 +45,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         map.showsUserLocation = !Self.screenshotRun
         map.showsCompass = false
         // Apple's places are drawn by our layer instead, alongside ours, so the two never collide.
-        map.pointOfInterestFilter = .excludingAll
+        map.pointOfInterestFilter = Self.nativePOIs ? .includingAll : .excludingAll
         map.selectableMapFeatures = []
         // Flat and north-up: the layer's projection is a straight scale of the visible map.
         map.isRotateEnabled = false
@@ -54,6 +54,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         map.pinEdges(to: view)
         // Right above the map, under the buttons and the sheet.
         view.insertSubview(placeLayer, aboveSubview: map)
+        placeLayer.isHidden = Self.nativePOIs
         placeLayer.pinEdges(to: view)
         let tap = UITapGestureRecognizer(target: self, action: #selector(mapTapped(_:)))
         tap.delegate = self
@@ -201,6 +202,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         placeLayer.select(nil)
     }
 
+    /// Debug (DMAPS_NATIVE=1): MapKit draws its own places and our layer is hidden, to compare against.
+    static let nativePOIs = ProcessInfo.processInfo.environment["DMAPS_NATIVE"] == "1"
+
     // MARK: Pins
 
     /// Saved on: only saved places. Off: only Apple's. (Search results show either way.)
@@ -236,7 +240,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn else { return placeLayer.setApple([]) }
         let pad = 1.5
         placeLayer.setApple(applePOIs.all.values.filter {
-            abs($0.coordinate.latitude - r.center.latitude) < r.span.latitudeDelta * pad
+            $0.visibleUpTo >= r.span.latitudeDelta
+                && abs($0.coordinate.latitude - r.center.latitude) < r.span.latitudeDelta * pad
                 && abs($0.coordinate.longitude - r.center.longitude) < r.span.longitudeDelta * pad
         })
     }
@@ -366,7 +371,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         case .standard: map.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .default)
         case .satellite: map.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .flat)
         }
-        map.pointOfInterestFilter = .excludingAll
+        map.pointOfInterestFilter = Self.nativePOIs ? .includingAll : .excludingAll
     }
 
     private func centerOnUser() {

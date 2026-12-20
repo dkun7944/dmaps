@@ -20,7 +20,7 @@ xcrun simctl privacy $UDID grant location com.codalabs.dmaps 2>/dev/null || true
 mkdir -p $OUT
 for s in "$@"; do
   xcrun simctl terminate $UDID com.codalabs.dmaps 2>/dev/null || true
-  SIMCTL_CHILD_DMAPS_DEMO=${DMAPS_DEMO:-1} SIMCTL_CHILD_DMAPS_PROBE=${DMAPS_PROBE:-0} SIMCTL_CHILD_DMAPS_SCREEN=$s xcrun simctl launch $UDID com.codalabs.dmaps >/dev/null
+  SIMCTL_CHILD_DMAPS_DEMO=${DMAPS_DEMO:-1} SIMCTL_CHILD_DMAPS_PROBE=${DMAPS_PROBE:-0} SIMCTL_CHILD_DMAPS_NATIVE=${DMAPS_NATIVE:-0} SIMCTL_CHILD_DMAPS_SCREEN=$s xcrun simctl launch $UDID com.codalabs.dmaps >/dev/null
   sleep ${WAIT:-5}
   xcrun simctl io $UDID screenshot "$OUT/${MODE}-${s//:/_}.png" >/dev/null 2>&1
 done
