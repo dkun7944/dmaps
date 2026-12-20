@@ -119,8 +119,8 @@ final class PhotoViewer: UIViewController, UIScrollViewDelegate {
         for p in photos {
             let iv = UIImageView()
             iv.contentMode = .scaleAspectFit
+            row.addArrangedSubview(iv)   // in the hierarchy first, or the width constraint can't attach
             iv.widthAnchor.constraint(equalTo: pager.frameLayoutGuide.widthAnchor).isActive = true
-            row.addArrangedSubview(iv)
             Task { [weak iv] in iv?.image = await PhotoCache.shared.image(p, width: 440) }
         }
 

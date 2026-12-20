@@ -25,8 +25,9 @@ final class PlaceViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Theme.Color.background
+        view.backgroundColor = .clear
         scroll.alwaysBounceVertical = true
+        scroll.accessibilityIdentifier = SheetController.scrollID
         view.addSubview(scroll)
         scroll.pinEdges(to: view)
 
@@ -78,6 +79,7 @@ final class PlaceViewController: UIViewController {
         }
 
         bar = installTopBar(progressiveBlur: false)
+        bar.backdrop?.isHidden = true   // the sheet's frost is the backdrop
         let back: [TopBar.Item] = navigationController?.viewControllers.first === self ? []
             : [.button("chevron.left", "Back") { [weak self] in self?.navigationController?.popViewController(animated: true) }]
         bar.set(left: back, right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])

@@ -183,7 +183,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
             self?.clearSearch()
         }
         sheet = s
-        present(s.nav, animated: true)
+        s.show()
         return s
     }
 

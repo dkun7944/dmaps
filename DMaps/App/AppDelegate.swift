@@ -45,9 +45,8 @@ enum DebugScreens {
                     if let p = first?.place { map.open(p) }
                     if parts[0] == "photos" {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                            var top = map.presentedViewController
-                            while let n = top as? UINavigationController { top = n.topViewController }
-                            if let pv = top as? PlaceViewController, let p = first?.place {
+                            let nav = map.children.compactMap { $0 as? UINavigationController }.first
+                            if let pv = nav?.topViewController as? PlaceViewController, let p = first?.place {
                                 pv.present(PhotoViewer(photos: p.photos, start: 0), animated: false)
                             }
                         }

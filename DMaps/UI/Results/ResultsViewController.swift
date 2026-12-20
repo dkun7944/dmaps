@@ -19,11 +19,12 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Theme.Color.background
+        view.backgroundColor = .clear
         table.dataSource = self
         table.delegate = self
-        table.backgroundColor = Theme.Color.background
+        table.backgroundColor = .clear
         table.separatorStyle = .none
+        table.accessibilityIdentifier = SheetController.scrollID
         table.register(PlaceCell.self, forCellReuseIdentifier: PlaceCell.id)
         view.addSubview(table)
         table.pinEdges(to: view)
@@ -42,6 +43,7 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
         ])
 
         bar = installTopBar(progressiveBlur: false)
+        bar.backdrop?.isHidden = true   // the sheet's frost is the backdrop
         bar.set(left: [], right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
         NotificationCenter.default.addObserver(forName: Favorites.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -137,7 +139,7 @@ final class PlaceCell: UITableViewCell {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = Theme.Color.background
+        backgroundColor = .clear
         let bg = UIView()
         bg.backgroundColor = Theme.Color.selection
         selectedBackgroundView = bg

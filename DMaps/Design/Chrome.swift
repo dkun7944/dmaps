@@ -9,6 +9,12 @@ enum Chrome {
     /// Room the top bar takes below the status bar (44pt bar + margins).
     static let barInset: CGFloat = 52
 
+    /// The screen's own corner radius (55pt on iPhone 16 Pro and 17 Pro). Not public API, so it falls
+    /// back to 0 if Apple renames it.
+    static var displayCornerRadius: CGFloat {
+        (UIScreen.main.value(forKey: ["_display", "CornerRadius"].joined()) as? CGFloat) ?? 0
+    }
+
     static func blur() -> UIVisualEffectView {
         UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
     }
