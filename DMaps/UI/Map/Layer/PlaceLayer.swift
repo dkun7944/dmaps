@@ -206,6 +206,21 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
         let margin: CGFloat = 80
         let visible = bounds.insetBy(dx: -margin, dy: -margin)
+
+        // Every place of ours shows at least as a mini dot, so reserve those spots up front: no name,
+        // and none of Apple's places, may land on one, even one whose pin is laid out later.
+        var dots = CollisionGrid(cell: 48)
+        for item in items where item.key != selectedKey {
+            guard case .ours = item.mark else { continue }
+            let pt = project(item.coordinate)
+            guard visible.contains(pt) else { continue }
+            dots.insert(dotBox(pt))
+        }
+        func dotBox(_ pt: CGPoint) -> CGRect {
+            let m = Sprites.chipSize * Self.miniScale + 2
+            return CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)
+        }
+
         for item in items {
             let pt = project(item.coordinate)
             guard visible.contains(pt) else { alphas[item.key] = nil; alphas["L" + item.key] = nil; continue }
@@ -238,10 +253,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             guard let sprite else { continue }
 
             // Hidden if it would cover something already placed (the selected one always shows).
-            let fits = selected || grid.isFree(iconBox.insetBy(dx: -2, dy: -2))
+            let ours: Bool = { if case .ours = item.mark { return true } else { return false } }()
+            let fits = selected || (grid.isFree(iconBox.insetBy(dx: -2, dy: -2)) && dots.isFree(iconBox, except: ours ? dotBox(pt) : nil))
             // Our places never disappear: one with no room shrinks to a mini dot (as Apple Maps does)
             // and only its name gives way. Apple's places without room fade out.
-            let ours: Bool = { if case .ours = item.mark { return true } else { return false } }()
             let a = fade(item.key, to: fits || ours ? 1 : 0)
             let mini = ours && !selected ? fade("M" + item.key, to: fits ? 0 : 1) : 0
             if selected {
@@ -274,7 +289,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             var align = NSTextAlignment.left
             for (origin, al) in candidates {
                 let box = CGRect(origin: origin, size: size)
-                if selected || grid.isFree(box.insetBy(dx: 1, dy: 1)) { labelBox = box; align = al; break }
+                if selected || (grid.isFree(box.insetBy(dx: 1, dy: 1)) && dots.isFree(box)) { labelBox = box; align = al; break }
             }
             let la = fade("L" + item.key, to: labelBox == nil ? 0 : 1)
             if let box = labelBox,
@@ -332,8 +347,10 @@ private struct CollisionGrid {
         return out
     }
 
-    func isFree(_ r: CGRect) -> Bool {
-        for c in cells(r) { if buckets[c]?.contains(where: { $0.intersects(r) }) == true { return false } }
+    func isFree(_ r: CGRect, except own: CGRect? = nil) -> Bool {
+        for c in cells(r) {
+            if buckets[c]?.contains(where: { $0 != own && $0.intersects(r) }) == true { return false }
+        }
         return true
     }
 
