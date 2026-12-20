@@ -122,6 +122,8 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         }()
         table.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(table)
+        let tableBottom = table.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+        tableBottom.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             fieldTop,
@@ -139,8 +141,12 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
             table.topAnchor.constraint(equalTo: fieldBox.bottomAnchor, constant: Theme.Space.s),
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            table.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            tableBottom,
         ])
+        // The list ends at the keyboard, not at the home-indicator inset: collapsed, the sheet is only the
+        // search bar, and asking for that inset as well overflowed it, so iOS stretched the pill off the
+        // bottom of the screen. Below required, so a short sheet can never be forced taller.
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
 
         NotificationCenter.default.addObserver(forName: Favorites.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuild() }

@@ -110,18 +110,34 @@ final class ApplePOIStore {
     /// out, the cap makes it stricter; zoomed in, more qualify.
     func shown(in r: MKCoordinateRegion) -> [ApplePOI] {
         let span = r.span.latitudeDelta, pad = 0.75
-        let candidates = all.values.filter {
-            $0.visibleUpTo >= span * 0.25
-                && abs($0.coordinate.latitude - r.center.latitude) < r.span.latitudeDelta * pad
-                && abs($0.coordinate.longitude - r.center.longitude) < r.span.longitudeDelta * pad
+        func inView(_ p: ApplePOI) -> Bool {
+            abs(p.coordinate.latitude - r.center.latitude) < r.span.latitudeDelta * pad
+                && abs(p.coordinate.longitude - r.center.longitude) < r.span.longitudeDelta * pad
         }
         // A fixed score (not one that moves with the zoom), so zooming out drops places strictly from the
         // bottom of the same order and zooming back in brings the same ones back: no reshuffling.
         func score(_ p: ApplePOI) -> Double {
             p.prominence + 0.4 * Double(p.style.rank) + 0.5 * log2(max(p.visibleUpTo, 1e-4) / 0.01)
         }
-        return Array(candidates.sorted { score($0) > score($1) }.prefix(Self.maxShown))
+        // Already showing stays showing while it's in view, unless the map zoomed out well past the
+        // zoom it appeared at: panning, or new search results arriving, never takes one away.
+        var keep: [ApplePOI] = []
+        for (key, at) in sticky {
+            guard let p = all[key], inView(p), span < at * 1.5 else { sticky[key] = nil; continue }
+            keep.append(p)
+        }
+        let kept = Set(keep.map(\.key))
+        let fresh = all.values.filter { !kept.contains($0.key) && $0.visibleUpTo >= span * 0.25 && inView($0) }
+            .sorted { score($0) > score($1) }
+            .prefix(max(0, Self.maxShown - keep.count))
+        for p in fresh { sticky[p.key] = span }
+        // Zoomed in, each place's "appeared at" follows the zoom down, so zooming back out is judged
+        // from where you are, not from the widest view it was ever seen at.
+        for p in keep where span < sticky[p.key]! { sticky[p.key] = span }
+        return keep + fresh
     }
+    /// Places showing now, and the zoom (span) each appeared at.
+    private var sticky: [String: Double] = [:]
 
     // MARK: Disk
 

@@ -73,8 +73,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Draw only when asked (the map moved, data changed) unless something is animating.
         enableSetNeedsDisplay = true
         isPaused = true
-        // Present inside the Core Animation transaction that moves the map, so pins never trail it by a frame.
-        (layer as? CAMetalLayer)?.presentsWithTransaction = true
+        (layer as? CAMetalLayer)?.presentsWithTransaction = Self.inTransaction
         delegate = self
         guard let device else { return }
         queue = device.makeCommandQueue()
@@ -142,7 +141,28 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     var shownPlaces: [Place] { ours }
 
+    /// Emoji a place was already shown with as one of Apple's places, by Google place id: opening it
+    /// (found again on Google) keeps the same emoji instead of switching to Google's category.
+    private var emojiOverride: [String: String] = [:]
+    func keepEmoji(_ emoji: String, for placeID: String) {
+        emojiOverride[placeID] = emoji
+        itemsDirty = true
+        redraw()
+    }
+    private func emoji(for p: Place) -> String { emojiOverride[p.id] ?? p.emoji }
+
     func redraw() { setNeedsDisplay() }
+
+    /// How a frame reaches the screen. On (default): with the Core Animation transaction that moves the
+    /// map (in step in the simulator). Off: as soon as it's drawn, like MapKit's own map layer.
+    /// Long-press the star to switch (kept between launches) and compare on the phone.
+    static var inTransaction = UserDefaults.standard.object(forKey: "layerInTransaction") as? Bool ?? true
+    func toggleSyncMode() -> Bool {
+        Self.inTransaction.toggle()
+        UserDefaults.standard.set(Self.inTransaction, forKey: "layerInTransaction")
+        (layer as? CAMetalLayer)?.presentsWithTransaction = Self.inTransaction
+        return Self.inTransaction
+    }
 
     /// Draw now, in step with the map's own frame (called from MapKit's per-frame region callback).
     func redrawNow() {
@@ -266,7 +286,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
         var nextIcons: Set<String> = [], nextLabels: [String: NSTextAlignment] = [:]
         defer { shownIcons = nextIcons; shownLabels = nextLabels }
-        for item in items {
+        // Places already on screen claim their room first (in their usual order), then newcomers fill
+        // what's left: something coming into view while panning can never push out one already shown.
+        // Zooming out still thins them, since shown places still give way to each other.
+        let ordered = items.filter { $0.key == selectedKey || shownIcons.contains($0.key) }
+            + items.filter { $0.key != selectedKey && !shownIcons.contains($0.key) }
+        for item in ordered {
             let pt = project(item.coordinate)
             guard visible.contains(pt) else { alphas[item.key] = nil; alphas["L" + item.key] = nil; continue }
             let selected = item.key == selectedKey
@@ -280,11 +305,11 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             switch item.mark {
             case .ours(let p):
                 if selected {
-                    sprite = Sprites.balloon(atlas, emoji: p.emoji, dark: dark)
+                    sprite = Sprites.balloon(atlas, emoji: emoji(for: p), dark: dark)
                     let h = Sprites.balloonHead
                     iconBox = CGRect(x: pt.x - h / 2, y: pt.y - h - Sprites.balloonTip, width: h, height: h + Sprites.balloonTip)
                 } else {
-                    sprite = Sprites.chip(atlas, emoji: p.emoji, dark: dark, closed: p.closedForGood == true)
+                    sprite = Sprites.chip(atlas, emoji: emoji(for: p), dark: dark, closed: p.closedForGood == true)
                     let d = Sprites.chipSize
                     iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
                 }
@@ -380,10 +405,15 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: sprites.count)
         }
         enc.endEncoding()
-        // With presentsWithTransaction: commit, wait until scheduled, then present in this transaction.
-        cmd.commit()
-        cmd.waitUntilScheduled()
-        drawable.present()
+        if Self.inTransaction {
+            // Commit, wait until scheduled, then present within this transaction.
+            cmd.commit()
+            cmd.waitUntilScheduled()
+            drawable.present()
+        } else {
+            cmd.present(drawable)
+            cmd.commit()
+        }
 
         // Keep drawing while anything fades or grows; otherwise wait to be asked.
         if animating != !isPaused {

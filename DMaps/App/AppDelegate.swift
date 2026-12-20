@@ -1,4 +1,5 @@
 import UIKit
+import MapKit
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -74,6 +75,17 @@ enum DebugScreens {
                 at(14) { map.debugOpenResult(1) }
                 at(17) { map.debugBack() }
                 at(19) { home.debugClear() }
+            case "pan":
+                // Pans back and forth on its own, to measure whether pins keep up with the map.
+                var east = true
+                Timer.scheduledTimer(withTimeInterval: 1.6, repeats: true) { _ in
+                    MainActor.assumeIsolated {
+                        let r = map.debugMap.region
+                        let d = r.span.longitudeDelta * 0.5 * (east ? 1 : -1)
+                        east.toggle()
+                        map.debugMap.setCenter(CLLocationCoordinate2D(latitude: r.center.latitude, longitude: r.center.longitude + d), animated: true)
+                    }
+                }
             case "focus":
                 // The collapsed bar, then 2s later the field takes focus: for recording the slide.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { map.debugFocusSearch() }

@@ -85,6 +85,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         savedButton = savedToggle.addButton(symbol: "star", label: "Saved places") { [weak self] in self?.toggleSaved() }
         updateSavedButton()
         view.addSubview(savedToggle)
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(syncModePressed(_:)))
+        savedToggle.addGestureRecognizer(press)
         NSLayoutConstraint.activate([
             controls.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
             controls.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Theme.Space.m),
@@ -191,6 +193,14 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     }
 
     #if DEBUG
+    var debugMap: MKMapView { map }
+
+    @objc private func syncModePressed(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began else { return }
+        Haptics.select()
+        let on = placeLayer.toggleSyncMode()
+        Toast.show(on ? "Pins: in step with Core Animation" : "Pins: shown as soon as drawn", symbol: "timer", in: view)
+    }
     func debugHome() -> HomeViewController { showSheet().home }
     func debugOpenResult(_ i: Int) { if results.indices.contains(i) { open(results[i]) } }
     func debugBack() { sheet?.nav.popViewController(animated: true) }
@@ -282,14 +292,14 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             Haptics.select()
             open(p)
         case .apple(let a):
-            openApplePlace(name: a.name, at: a.coordinate)
+            openApplePlace(name: a.name, at: a.coordinate, emoji: a.emoji)
         case nil:
             break
         }
     }
 
     /// An Apple place was tapped: find the same place on Google (by name, within ~60m) and open it.
-    private func openApplePlace(name: String, at coordinate: CLLocationCoordinate2D) {
+    private func openApplePlace(name: String, at coordinate: CLLocationCoordinate2D, emoji: String) {
         Haptics.select()
         let region = MKCoordinateRegion(center: coordinate, latitudinalMeters: 120, longitudinalMeters: 120)
         Task { [weak self] in
@@ -300,7 +310,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))
                     < here.distance(from: CLLocation(latitude: $1.latitude, longitude: $1.longitude))
             }
-            if let best { self.open(best) } else {
+            if let best {
+                self.placeLayer.keepEmoji(emoji, for: best.id)
+                self.open(best)
+            } else {
                 Toast.show("\(name) isn't on Google Maps", symbol: "questionmark.circle.fill", in: self.view)
             }
         }
