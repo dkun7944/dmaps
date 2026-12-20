@@ -71,6 +71,13 @@ final class ApplePOIStore {
     private(set) var all: [String: ApplePOI] = [:]
     private var task: Task<Void, Never>?
     private var fetched: [MKMapRect] = []
+    private var fetchedLandmarks: [MKMapRect] = []
+
+    /// Places that anchor a map, wanted even where shops and restaurants are dense.
+    private static let landmarks = MKPointOfInterestFilter(including: [
+        .park, .nationalPark, .museum, .publicTransport, .theater, .library, .university, .stadium,
+        .zoo, .aquarium, .amusementPark, .landmark, .musicVenue, .castle, .beach,
+    ])
     var onChange: (() -> Void)?
 
     /// Apple's places only make sense up close: past a neighborhood's width they'd just be noise.
@@ -80,16 +87,17 @@ final class ApplePOIStore {
         guard region.span.latitudeDelta < Self.maxSpan else { return }
         let rect = Self.mapRect(region)
         // Already covered by earlier fetches: nothing to do.
-        if fetched.contains(where: { $0.contains(rect) }) { return }
+        if fetched.contains(where: { $0.contains(rect) }) && fetchedLandmarks.contains(where: { $0.contains(rect) }) { return }
         task?.cancel()
         task = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))   // wait for the map to settle
             guard !Task.isCancelled else { return }
             // A little beyond the screen, so short pans don't need another fetch. Apple returns only the
-            // ~50 places nearest the middle of a request, so the area goes in 3×3 tiles to cover it all.
+            // ~50 places nearest the middle of a request, so the area goes in 4×4 tiles to cover it all,
+            // plus one request for landmarks (parks, museums, transit…), which the busy tiles crowd out.
             var r = region
             r.span.latitudeDelta *= 1.6; r.span.longitudeDelta *= 1.6
-            let n = 3
+            let n = 4
             let dLat = r.span.latitudeDelta / Double(n), dLon = r.span.longitudeDelta / Double(n)
             var tiles: [MKCoordinateRegion] = []
             for row in 0..<n { for col in 0..<n {
@@ -100,21 +108,37 @@ final class ApplePOIStore {
             // Middle tile first: it's what's on screen.
             tiles.sort { abs($0.center.latitude - r.center.latitude) + abs($0.center.longitude - r.center.longitude)
                        < abs($1.center.latitude - r.center.latitude) + abs($1.center.longitude - r.center.longitude) }
-            for tile in tiles {
+            var jobs: [(MKCoordinateRegion, MKPointOfInterestFilter, Bool)] = [(r, Self.landmarks, true)]
+            jobs += tiles.map { ($0, .includingAll, false) }
+            for (tile, filter, isLandmarks) in jobs {
                 guard let self, !Task.isCancelled else { return }
                 let tr = Self.mapRect(tile)
-                if self.fetched.contains(where: { $0.contains(tr) }) { continue }
+                let done = isLandmarks ? self.fetchedLandmarks : self.fetched
+                if done.contains(where: { $0.contains(tr) }) { continue }
                 let req = MKLocalPointsOfInterestRequest(coordinateRegion: tile)
-                req.pointOfInterestFilter = .includingAll
-                guard let resp = try? await MKLocalSearch(request: req).start(), !Task.isCancelled else { continue }
+                req.pointOfInterestFilter = filter
+                let resp: MKLocalSearch.Response
+                do { resp = try await MKLocalSearch(request: req).start() } catch {
+                    // Apple caps requests per minute: on a throttle, stop and let the next map move retry
+                    // (nothing is marked fetched).
+                    if (error as? MKError)?.code == .loadingThrottled { return }
+                    continue
+                }
+                guard !Task.isCancelled else { return }
                 for item in resp.mapItems {
-                    guard let name = item.name, !name.isEmpty else { continue }
+                    // Uncategorized results are mostly offices and services, which Apple's map doesn't show.
+                    guard let name = item.name, !name.isEmpty, item.pointOfInterestCategory != nil else { continue }
                     let c = item.placemark.coordinate
                     let key = "a:\(name)|\(Int(c.latitude * 1e5))|\(Int(c.longitude * 1e5))"
                     self.all[key] = ApplePOI(key: key, name: name, coordinate: c, category: item.pointOfInterestCategory)
                 }
-                self.fetched.append(tr)
-                if self.fetched.count > 200 { self.fetched.removeFirst() }
+                if isLandmarks {
+                    self.fetchedLandmarks.append(tr)
+                    if self.fetchedLandmarks.count > 40 { self.fetchedLandmarks.removeFirst() }
+                } else {
+                    self.fetched.append(tr)
+                    if self.fetched.count > 300 { self.fetched.removeFirst() }
+                }
                 self.onChange?()
             }
         }
