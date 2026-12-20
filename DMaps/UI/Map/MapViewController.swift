@@ -1,10 +1,19 @@
 import MapKit
+import SwiftUI
 import UIKit
 
 /// The one main screen: Apple's map, Google's places. A search runs inside what's on screen (NYC is
 /// dense, so the usual search covers a few blocks), drops pins, and opens the results sheet.
 final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationManagerDelegate, UIGestureRecognizerDelegate {
     let map = MKMapView()
+    /// The map hosted through SwiftUI for its color effects (see MapEffects).
+    private let tint = MapTint()
+    private lazy var mapHost: UIHostingController<MapEffectsView> = {
+        let h = UIHostingController(rootView: MapEffectsView(map: map, tint: tint))
+        h.safeAreaRegions = []
+        h.view.backgroundColor = .clear
+        return h
+    }()
     /// Every place on the map, ours and Apple's, drawn in Metal with no overlaps (MapKit's own are off).
     private(set) lazy var placeLayer = PlaceLayer(map: map)
     private let applePOIs = ApplePOIStore()
@@ -50,10 +59,13 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         // Flat and north-up: the layer's projection is a straight scale of the visible map.
         map.isRotateEnabled = false
         map.isPitchEnabled = false
-        view.addSubview(map)
-        map.pinEdges(to: view)
+        tint.setWarm(savedOn, animated: false)
+        addChild(mapHost)
+        view.addSubview(mapHost.view)
+        mapHost.view.pinEdges(to: view)
+        mapHost.didMove(toParent: self)
         // Right above the map, under the buttons and the sheet.
-        view.insertSubview(placeLayer, aboveSubview: map)
+        view.insertSubview(placeLayer, aboveSubview: mapHost.view)
         placeLayer.isHidden = Self.nativePOIs
         placeLayer.pinEdges(to: view)
         let tap = UITapGestureRecognizer(target: self, action: #selector(mapTapped(_:)))
@@ -158,7 +170,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// A saved list (or all saved places) in the sheet, and only its pins on the map.
     func showSaved(list: String?) {
-        if !savedOn { savedOn = true; updateSavedButton(); refreshApplePOIs() }
+        if !savedOn { savedOn = true; tint.setWarm(true, animated: true); updateSavedButton(); refreshApplePOIs() }
         searchTask?.cancel()
         query = nil
         results = []
@@ -210,6 +222,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// Saved on: only saved places. Off: only Apple's. (Search results show either way.)
     private func toggleSaved() {
         savedOn.toggle()
+        tint.setWarm(savedOn, animated: true)
         updateSavedButton()
         reloadPins()
         refreshApplePOIs()
