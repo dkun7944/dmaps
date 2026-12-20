@@ -25,6 +25,28 @@ struct Place: Codable, Hashable, Identifiable {
     var summary: String?
     var photos: [Photo]
     var reviews: [Review]
+    /// Google's most specific type, e.g. "ramen_restaurant". Picks the pin's emoji.
+    var primaryType: String? = nil
+    /// All of Google's types for the place.
+    var types: [String]? = nil
+    /// What Google says it serves: "coffee", "cocktails", "wine", "beer", "dessert", "breakfast"…
+    var serves: [String]? = nil
+    /// The Google Maps lists this was saved in (from the import), e.g. "Want to go".
+    var lists: [String]? = nil
+    /// The note saved with it in Google Maps, if any.
+    var note: String? = nil
+    /// Weekly opening hours, so open/closed is worked out live instead of frozen at save time.
+    var periods: [Period]? = nil
+    /// Minutes ahead of UTC where the place is. Nil means use the phone's time zone.
+    var utcOffset: Int? = nil
+    /// Google lists it as permanently closed.
+    var closedForGood: Bool? = nil
+
+    /// One open stretch in the week, in minutes from Sunday 00:00. No close means open around the clock.
+    struct Period: Codable, Hashable {
+        var open: Int
+        var close: Int?
+    }
 
     struct Photo: Codable, Hashable {
         /// Google's resource name, `places/…/photos/…`. Demo photos use a `demo:` name.
@@ -60,10 +82,33 @@ struct Place: Codable, Hashable, Identifiable {
     }
 
     /// "Open · Closes 7 PM", "Closed · Opens 8 AM".
+    /// Open right now, and when that changes. Uses the weekly hours when we have them.
+    var status: (open: Bool, next: Date?)? {
+        guard let periods, !periods.isEmpty else { return openNow.map { ($0, nextChange) } }
+        let now = Date()
+        var cal = Calendar(identifier: .gregorian)
+        if let utcOffset, let tz = TimeZone(secondsFromGMT: utcOffset * 60) { cal.timeZone = tz }
+        let c = cal.dateComponents([.weekday, .hour, .minute], from: now)
+        let week = 7 * 1440
+        let w = (c.weekday! - 1) * 1440 + c.hour! * 60 + c.minute!
+        var soonest: Int?
+        for p in periods {
+            guard let close0 = p.close else { return (true, nil) }
+            let close = close0 <= p.open ? close0 + week : close0
+            for shift in [0, week] where w + shift >= p.open && w + shift < close {
+                return (true, now.addingTimeInterval(Double(close - w - shift) * 60))
+            }
+            let ahead = (p.open - w + week) % week
+            soonest = min(soonest ?? ahead, ahead)
+        }
+        return (false, soonest.map { now.addingTimeInterval(Double($0) * 60) })
+    }
+
     var hoursText: String? {
-        guard let openNow else { return nil }
+        if closedForGood == true { return "Closed permanently" }
+        guard let (openNow, nextChange) = status else { return nil }
         let head = openNow ? "Open" : "Closed"
-        guard let next = nextChange else { return head }
+        guard let next = nextChange else { return openNow ? "Open 24 hours" : head }
         let f = DateFormatter()
         f.dateFormat = Calendar.current.component(.minute, from: next) == 0 ? "h a" : "h:mm a"
         var when = f.string(from: next)
@@ -86,6 +131,14 @@ extension Place {
         self.id = id
         self.name = name
         category = (j["primaryTypeDisplayName"] as? [String: Any])?["text"] as? String
+        primaryType = j["primaryType"] as? String
+        types = j["types"] as? [String]
+        let flags = ["coffee": "servesCoffee", "cocktails": "servesCocktails", "wine": "servesWine",
+                     "beer": "servesBeer", "dessert": "servesDessert", "breakfast": "servesBreakfast",
+                     "brunch": "servesBrunch", "vegetarian": "servesVegetarianFood", "dinner": "servesDinner",
+                     "lunch": "servesLunch"]
+        let s = flags.filter { j[$0.value] as? Bool == true }.map(\.key)
+        serves = s.isEmpty ? nil : s
         address = j["formattedAddress"] as? String
         shortAddress = j["shortFormattedAddress"] as? String
         latitude = lat
@@ -99,6 +152,15 @@ extension Place {
         weekdayHours = (current?["weekdayDescriptions"] ?? regular?["weekdayDescriptions"]) as? [String]
         let iso = ISO8601DateFormatter()
         nextChange = ((current?["nextCloseTime"] ?? current?["nextOpenTime"]) as? String).flatMap { iso.date(from: $0) }
+        let rawPeriods = (regular?["periods"] ?? current?["periods"]) as? [[String: Any]] ?? []
+        func minute(_ p: Any?) -> Int? {
+            guard let p = p as? [String: Any], let d = p["day"] as? Int else { return nil }
+            return d * 1440 + (p["hour"] as? Int ?? 0) * 60 + (p["minute"] as? Int ?? 0)
+        }
+        let ps = rawPeriods.compactMap { r in minute(r["open"]).map { Period(open: $0, close: minute(r["close"])) } }
+        periods = ps.isEmpty ? nil : ps
+        utcOffset = j["utcOffsetMinutes"] as? Int
+        closedForGood = (j["businessStatus"] as? String) == "CLOSED_PERMANENTLY" ? true : nil
         phone = j["nationalPhoneNumber"] as? String
         website = (j["websiteUri"] as? String).flatMap(URL.init(string:))
         googleMapsURL = (j["googleMapsUri"] as? String).flatMap(URL.init(string:))
@@ -126,6 +188,11 @@ extension Place {
         var p = detail
         if p.photos.isEmpty { p.photos = photos }
         if p.openNow == nil { p.openNow = openNow; p.nextChange = nextChange }
+        p.lists = lists
+        p.note = note
+        if p.periods == nil { p.periods = periods }
+        if p.utcOffset == nil { p.utcOffset = utcOffset }
+        if p.types == nil { p.types = types }
         return p
     }
 }

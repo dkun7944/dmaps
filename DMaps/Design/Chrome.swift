@@ -15,8 +15,18 @@ enum Chrome {
         (UIScreen.main.value(forKey: ["_display", "CornerRadius"].joined()) as? CGFloat) ?? 0
     }
 
+    /// Dark mode only: darkens the frost so controls stand off the map. Clear in light mode.
+    static let darkTint = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0, alpha: 0.4) : .clear }
+
+    /// The thinnest system material (the least blur iOS offers publicly), plus the dark-mode tint.
     static func blur() -> UIVisualEffectView {
-        UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        let v = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+        let tint = UIView()
+        tint.backgroundColor = darkTint
+        tint.isUserInteractionEnabled = false
+        v.contentView.addSubview(tint)
+        tint.pinEdges(to: v.contentView)
+        return v
     }
 
     static func ease(_ animations: @escaping () -> Void, completion: (() -> Void)? = nil) {

@@ -4,3 +4,7 @@ build/
 DerivedData/
 .DS_Store
 xcuserdata/
+
+# Personal data from Google Maps (scripts/import_takeout.py)
+DMaps/Resources/Imported/
+__pycache__/

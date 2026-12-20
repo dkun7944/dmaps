@@ -71,6 +71,11 @@ enum DemoPlaces {
     }
 
     private static var tags: [String: [String]] = [:]
+    private static let types: [String: String] = [
+        "demo-abraco": "coffee_shop", "demo-ninth": "coffee_shop", "demo-veselka": "ukrainian_restaurant",
+        "demo-noodle": "ramen_restaurant", "demo-taqueria": "mexican_restaurant", "demo-pizza": "pizza_restaurant",
+        "demo-wine": "wine_bar", "demo-bagel": "bagel_shop", "demo-hardware": "hardware_store", "demo-supply": "hardware_store",
+    ]
 
     private static func make(_ id: String, _ name: String, _ category: String, _ address: String,
                              _ lat: Double, _ lng: Double, _ rating: Double, _ count: Int, _ price: Int?,
@@ -82,6 +87,6 @@ enum DemoPlaces {
                      latitude: lat, longitude: lng, rating: rating, ratingCount: count, priceLevel: price,
                      openNow: open, weekdayHours: nil, nextChange: next, phone: nil, website: nil, googleMapsURL: nil,
                      summary: nil, photos: (0..<5).map { Place.Photo(name: "demo:\(id)/\($0)", width: 600, height: 450, author: nil) },
-                     reviews: [])
+                     reviews: [], primaryType: Self.types[id])
     }
 }

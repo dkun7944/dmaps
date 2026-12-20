@@ -34,7 +34,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
         // Screenshot runs (DMAPS_SCREEN) never ask for location, so no prompt covers the screen.
         map.showsUserLocation = !Self.screenshotRun
         map.showsCompass = false
-        map.pointOfInterestFilter = MKPointOfInterestFilter(including: [.publicTransport])
+        map.pointOfInterestFilter = .includingAll
+        // Apple's own places are tappable: they open the matching Google place (see openFeature).
+        map.selectableMapFeatures = [.pointsOfInterest]
         map.register(PlaceAnnotationView.self, forAnnotationViewWithReuseIdentifier: PlaceAnnotationView.id)
         view.addSubview(map)
         map.pinEdges(to: view)
@@ -239,16 +241,49 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
         guard annotation is PlaceAnnotation else { return nil }
-        return mapView.dequeueReusableAnnotationView(withIdentifier: PlaceAnnotationView.id, for: annotation)
+        let v = mapView.dequeueReusableAnnotationView(withIdentifier: PlaceAnnotationView.id, for: annotation)
+        if let v = v as? PlaceAnnotationView {
+            // Search results always show. Saved places give way to each other where they crowd.
+            v.displayPriority = query != nil ? .required : .defaultHigh
+            v.showsName = showsNames
+        }
+        return v
     }
 
+    /// Names under pins: always for results; for saved places only once zoomed in to a few blocks,
+    /// so a city full of saved places doesn't turn into a wall of text.
+    private var showsNames: Bool { query != nil || map.region.span.latitudeDelta < 0.012 }
+
     func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
+        if let f = annotation as? MKMapFeatureAnnotation { return openFeature(f) }
         guard let a = annotation as? PlaceAnnotation else { return }
         Haptics.select()
         open(a.place)
     }
 
+    /// An Apple place was tapped: find the same place on Google (by name, within ~60m) and open it.
+    private func openFeature(_ f: MKMapFeatureAnnotation) {
+        guard let name = f.title, !name.isEmpty else { return }
+        Haptics.select()
+        let region = MKCoordinateRegion(center: f.coordinate, latitudinalMeters: 120, longitudinalMeters: 120)
+        Task { [weak self] in
+            let found = (try? await PlacesAPI.search(name, in: region)) ?? []
+            guard let self else { return }
+            let here = CLLocation(latitude: f.coordinate.latitude, longitude: f.coordinate.longitude)
+            let best = found.min {
+                here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))
+                    < here.distance(from: CLLocation(latitude: $1.latitude, longitude: $1.longitude))
+            }
+            if let best { self.open(best) } else {
+                self.map.deselectAnnotation(f, animated: true)
+                Toast.show("\(name) isn't on Google Maps", symbol: "questionmark.circle.fill", in: self.view)
+            }
+        }
+    }
+
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+        let names = showsNames
+        for a in map.annotations { (map.view(for: a) as? PlaceAnnotationView)?.showsName = names }
         guard query != nil, let searched = searchedRegion else { return }
         // Moved or zoomed noticeably since the search: offer to search here instead.
         let r = map.region
@@ -313,8 +348,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
         case .standard: map.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .default)
         case .satellite: map.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .flat)
         }
-        // Only subway and bus stops from Apple: every other place on the map comes from Google.
-        map.pointOfInterestFilter = MKPointOfInterestFilter(including: [.publicTransport])
+        map.pointOfInterestFilter = .includingAll
     }
 
     private func centerOnUser() {

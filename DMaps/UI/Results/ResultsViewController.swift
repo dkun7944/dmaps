@@ -214,7 +214,10 @@ final class PlaceCell: UITableViewCell {
     static func statusLine(_ p: Place, walk: String?) -> NSAttributedString {
         let s = NSMutableAttributedString()
         let base: [NSAttributedString.Key: Any] = [.font: Theme.Font.secondary, .foregroundColor: Theme.Color.textTertiary]
-        if let h = p.hoursText, let open = p.openNow {
+        if p.closedForGood == true {
+            s.append(NSAttributedString(string: "Closed permanently", attributes: [.font: Theme.Font.secondaryStrong,
+                                                                                    .foregroundColor: Theme.Color.textTertiary]))
+        } else if let h = p.hoursText, let open = p.status?.open {
             let head = open ? "Open" : "Closed"
             s.append(NSAttributedString(string: head, attributes: [.font: Theme.Font.secondaryStrong,
                                                                      .foregroundColor: open ? Theme.Color.success : Theme.Color.destructive]))

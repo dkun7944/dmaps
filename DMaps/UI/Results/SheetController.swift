@@ -196,7 +196,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
 /// the frosted bar capsules.
 final class SheetView: UIView {
     let content = UIView()
-    private let frost = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let frost = Chrome.blur()
     private let clip = UIView()
     private let shape = CAShapeLayer()
     private let edge = CAShapeLayer()

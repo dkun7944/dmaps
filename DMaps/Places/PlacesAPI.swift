@@ -25,11 +25,14 @@ enum PlacesAPI {
     }
 
     private static let searchFields = [
-        "id", "displayName", "location", "formattedAddress", "shortFormattedAddress", "primaryTypeDisplayName",
-        "rating", "userRatingCount", "priceLevel", "currentOpeningHours", "photos", "googleMapsUri",
+        "id", "displayName", "location", "primaryType", "types", "formattedAddress", "shortFormattedAddress", "primaryTypeDisplayName",
+        "rating", "userRatingCount", "priceLevel", "currentOpeningHours", "regularOpeningHours", "utcOffsetMinutes",
+        "businessStatus", "photos", "googleMapsUri",
     ]
     private static let detailFields = searchFields + [
-        "regularOpeningHours", "nationalPhoneNumber", "websiteUri", "editorialSummary", "reviews",
+        "nationalPhoneNumber", "websiteUri", "editorialSummary", "reviews",
+        "servesCoffee", "servesCocktails", "servesWine", "servesBeer", "servesDessert", "servesBreakfast",
+        "servesBrunch", "servesVegetarianFood", "servesDinner", "servesLunch",
     ]
 
     /// Searches inside `region` only: results never come from outside what's on screen.
