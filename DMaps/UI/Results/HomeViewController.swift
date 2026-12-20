@@ -68,7 +68,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         field.background = UIImage()
         field.backgroundColor = .clear
         field.textColor = Theme.Color.textPrimary
-        field.attributedPlaceholder = NSAttributedString(string: "Search Maps", attributes: [
+        field.attributedPlaceholder = NSAttributedString(string: "Search", attributes: [
             .font: Theme.Font.body, .foregroundColor: Theme.Color.textTertiary,
         ])
         let glass = UIImageView(image: Theme.symbol("magnifyingglass", size: 17, weight: .medium))
