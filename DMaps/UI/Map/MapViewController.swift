@@ -107,8 +107,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     // MARK: Searching
 
-    func search(_ q: String) {
-        Recents.add(q)
+    /// Runs a search in what's on screen. `live`: while typing (the sheet and keyboard stay as they are);
+    /// otherwise it's committed: the sheet drops to half height to show the pins.
+    func search(_ q: String, live: Bool = false) {
+        if !live { Recents.add(q) }
         query = q
         savedList = nil
         searchedRegion = map.region
@@ -116,7 +118,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         searchTask?.cancel()
         let sheet = showSheet()
         sheet.home.showSearch(.loading(q))
-        sheet.showHome()
+        if !live { sheet.showHome() }
         let region = map.region
         searchTask = Task { [weak self] in
             do {
@@ -132,7 +134,13 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         }
     }
 
-    private func clearSearch() {
+    /// The search key on results already showing for that query: no new request, just commit.
+    func commitSearch(_ q: String) {
+        Recents.add(q)
+        showSheet().showHome()
+    }
+
+    func clearSearch() {
         searchTask?.cancel()
         query = nil
         results = []
@@ -183,6 +191,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     }
 
     #if DEBUG
+    func debugHome() -> HomeViewController { showSheet().home }
+    func debugOpenResult(_ i: Int) { if results.indices.contains(i) { open(results[i]) } }
+    func debugBack() { sheet?.nav.popViewController(animated: true) }
+
     func debugFocusSearch() {
         showSheet().home.field.becomeFirstResponder()
     }
@@ -255,12 +267,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private func refreshApplePOIs() {
         let r = map.region
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn else { return placeLayer.setApple([]) }
-        let pad = 1.5
-        placeLayer.setApple(applePOIs.all.values.filter {
-            $0.visibleUpTo >= r.span.latitudeDelta
-                && abs($0.coordinate.latitude - r.center.latitude) < r.span.latitudeDelta * pad
-                && abs($0.coordinate.longitude - r.center.longitude) < r.span.longitudeDelta * pad
-        })
+        placeLayer.setApple(applePOIs.shown(in: r))
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -317,7 +324,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// Every frame of a pan or zoom: the layer follows the map.
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-        placeLayer.redraw()
+        placeLayer.redrawNow()
     }
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {

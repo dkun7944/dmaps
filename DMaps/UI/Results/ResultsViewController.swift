@@ -186,19 +186,25 @@ final class PlaceCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// The place this row shows: configuring it again with the same place leaves the photos as they are.
+    private var shownID: String?
+    private var tiles: [UIImageView] = []
+
     func configure(_ p: Place, walk: String?, last: Bool) {
         name.text = p.name
         meta.attributedText = Self.metaLine(p)
         status.attributedText = Self.statusLine(p, walk: walk)
         separator.isHidden = last
-        photoTasks.forEach { $0.cancel() }
-        photoTasks = []
-        photos.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        strip.contentOffset = .zero
         let list = Array(p.photos.prefix(Self.maxPhotos))
         strip.isHidden = list.isEmpty
         stripHeight.constant = list.isEmpty ? 0 : Self.photoSize.height
-        for photo in list {
+        guard shownID != p.id else { return }
+        shownID = p.id
+        photoTasks.forEach { $0.cancel() }
+        photoTasks = []
+        strip.contentOffset = .zero
+        // Tiles are kept and reused (made once per row, hidden when unneeded), not rebuilt per place.
+        while tiles.count < list.count {
             let v = UIImageView()
             v.contentMode = .scaleAspectFill
             v.clipsToBounds = true
@@ -208,11 +214,14 @@ final class PlaceCell: UITableViewCell {
             v.translatesAutoresizingMaskIntoConstraints = false
             v.widthAnchor.constraint(equalToConstant: Self.photoSize.width).isActive = true
             photos.addArrangedSubview(v)
-            photoTasks.append(Task { [weak v] in
-                let img = await PhotoCache.shared.image(photo, width: Self.photoSize.width)
-                guard !Task.isCancelled else { return }
-                v?.image = img
-            })
+            tiles.append(v)
+        }
+        for (i, v) in tiles.enumerated() {
+            v.isHidden = i >= list.count
+            guard i < list.count else { v.image = nil; continue }
+            let photo = list[i]
+            // In memory: shown in this frame. Otherwise it fades in when it arrives, never pops.
+            if let t = v.showPhoto(photo, width: Self.photoSize.width) { photoTasks.append(t) }
         }
     }
 

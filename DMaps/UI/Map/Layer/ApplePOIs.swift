@@ -2,7 +2,7 @@ import MapKit
 import UIKit
 
 /// One of Apple's own places, which we now draw ourselves (MapKit's are switched off).
-struct ApplePOI: Hashable {
+struct ApplePOI: Hashable, Codable {
     let key: String
     let name: String
     let coordinate: CLLocationCoordinate2D
@@ -14,6 +14,28 @@ struct ApplePOI: Hashable {
     var visibleUpTo: Double = 0
 
     static func == (a: ApplePOI, b: ApplePOI) -> Bool { a.key == b.key }
+
+    private enum CodingKeys: String, CodingKey { case key, name, lat, lng, category, prominence, visibleUpTo }
+    init(key: String, name: String, coordinate: CLLocationCoordinate2D, category: MKPointOfInterestCategory?) {
+        self.key = key; self.name = name; self.coordinate = coordinate; self.category = category
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        name = try c.decode(String.self, forKey: .name)
+        coordinate = CLLocationCoordinate2D(latitude: try c.decode(Double.self, forKey: .lat),
+                                            longitude: try c.decode(Double.self, forKey: .lng))
+        category = try c.decodeIfPresent(String.self, forKey: .category).map(MKPointOfInterestCategory.init(rawValue:))
+        prominence = try c.decode(Double.self, forKey: .prominence)
+        visibleUpTo = try c.decode(Double.self, forKey: .visibleUpTo)
+    }
+    func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        try c.encode(key, forKey: .key); try c.encode(name, forKey: .name)
+        try c.encode(coordinate.latitude, forKey: .lat); try c.encode(coordinate.longitude, forKey: .lng)
+        try c.encodeIfPresent(category?.rawValue, forKey: .category)
+        try c.encode(prominence, forKey: .prominence); try c.encode(visibleUpTo, forKey: .visibleUpTo)
+    }
     func hash(into h: inout Hasher) { h.combine(key) }
 
     var style: ApplePOIStyle { ApplePOIStyle(category) }
@@ -78,6 +100,61 @@ final class ApplePOIStore {
     var onChange: (() -> Void)?
 
     static let maxSpan = 0.06
+    /// At most this many of Apple's places for one screen, best first.
+    static let maxShown = 45
+
+    init() { restore() }
+
+    /// What to show for a region, from everything loaded so far (nothing is thrown away on zoom-out):
+    /// places that made Apple's top list at this zoom or up to ~4x closer, best first, capped. Zoomed
+    /// out, the cap makes it stricter; zoomed in, more qualify.
+    func shown(in r: MKCoordinateRegion) -> [ApplePOI] {
+        let span = r.span.latitudeDelta, pad = 0.75
+        let candidates = all.values.filter {
+            $0.visibleUpTo >= span * 0.25
+                && abs($0.coordinate.latitude - r.center.latitude) < r.span.latitudeDelta * pad
+                && abs($0.coordinate.longitude - r.center.longitude) < r.span.longitudeDelta * pad
+        }
+        // A fixed score (not one that moves with the zoom), so zooming out drops places strictly from the
+        // bottom of the same order and zooming back in brings the same ones back: no reshuffling.
+        func score(_ p: ApplePOI) -> Double {
+            p.prominence + 0.4 * Double(p.style.rank) + 0.5 * log2(max(p.visibleUpTo, 1e-4) / 0.01)
+        }
+        return Array(candidates.sorted { score($0) > score($1) }.prefix(Self.maxShown))
+    }
+
+    // MARK: Disk
+
+    /// Kept in Caches between launches (a week), so the map fills at once and areas aren't searched twice.
+    private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("apple-pois.json")
+    private struct Saved: Codable {
+        var pois: [ApplePOI]
+        var fetched: [String: [[Double]]]   // query -> [x, y, w, h, span]
+    }
+    private var saveTask: Task<Void, Never>?
+
+    private func restore() {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: Self.file.path),
+              let date = attrs[.modificationDate] as? Date, Date().timeIntervalSince(date) < 7 * 86400,
+              let data = try? Data(contentsOf: Self.file),
+              let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        all = Dictionary(saved.pois.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        fetched = saved.fetched.mapValues { $0.compactMap { v in
+            v.count == 5 ? (MKMapRect(x: v[0], y: v[1], width: v[2], height: v[3]), v[4]) : nil
+        } }
+    }
+
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled else { return }
+            let saved = Saved(pois: Array(self.all.values),
+                              fetched: self.fetched.mapValues { $0.map { [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height, $0.span] } })
+            if let data = try? JSONEncoder().encode(saved) { try? data.write(to: Self.file, options: .atomic) }
+        }
+    }
 
     /// What Apple's map labels, as searches: food and drink, then the places that anchor a map.
     private static let queries = ["restaurant", "bar", "coffee", "bakery", "things to do", "park", "museum",
@@ -126,6 +203,7 @@ final class ApplePOIStore {
                 self.fetched[q, default: []].append((rect, span))
                 if self.fetched[q]!.count > 60 { self.fetched[q]!.removeFirst() }
                 self.onChange?()
+                self.scheduleSave()
             }
         }
     }

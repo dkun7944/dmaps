@@ -3,7 +3,26 @@ import UIKit
 /// A horizontal row of photos, edge to edge, first one larger. Tap one to open it full screen.
 final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDelegate {
     var onTap: ((Int) -> Void)?
-    var photos: [Place.Photo] = [] { didSet { if photos != oldValue { collection.reloadData() } } }
+    /// Setting a fuller list for the same place (details arriving after the search result) keeps the
+    /// photos already showing and only adds the rest: Google names photos differently per request, so
+    /// swapping the list would reload every tile and blank the ones already on screen.
+    var photos: [Place.Photo] {
+        get { shown }
+        set {
+            guard newValue != shown else { return }
+            if !shown.isEmpty, newValue.count > shown.count {
+                let start = shown.count
+                shown += newValue.dropFirst(start)
+                collection.insertItems(at: (start..<shown.count).map { IndexPath(item: $0, section: 0) })
+            } else if shown.isEmpty || newValue.count < shown.count {
+                shown = newValue
+                collection.reloadData()
+            }
+        }
+    }
+    private var shown: [Place.Photo] = []
+    /// A new place: start over.
+    func reset() { shown = []; collection.reloadData() }
     static let height: CGFloat = 200
 
     private lazy var collection: UICollectionView = {
@@ -71,12 +90,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
 
         func load(_ p: Place.Photo) {
             task?.cancel()
-            image.image = nil
-            task = Task { [weak self] in
-                let img = await PhotoCache.shared.image(p, width: 300)
-                guard !Task.isCancelled else { return }
-                self?.image.image = img
-            }
+            task = image.showPhoto(p, width: 300)
         }
     }
 }
@@ -121,7 +135,7 @@ final class PhotoViewer: UIViewController, UIScrollViewDelegate {
             iv.contentMode = .scaleAspectFit
             row.addArrangedSubview(iv)   // in the hierarchy first, or the width constraint can't attach
             iv.widthAnchor.constraint(equalTo: pager.frameLayoutGuide.widthAnchor).isActive = true
-            Task { [weak iv] in iv?.image = await PhotoCache.shared.image(p, width: 440) }
+            iv.showPhoto(p, width: 440)
         }
 
         let close = ChromeCapsule()

@@ -21,6 +21,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
         window.makeKeyAndVisible()
         #if DEBUG
+        // DMAPS_SLOW=1: every UIKit/Core Animation animation at 30% speed, for frame-by-frame recordings.
+        if ProcessInfo.processInfo.environment["DMAPS_SLOW"] == "1" { window.layer.speed = 0.3 }
+        #endif
+        #if DEBUG
         DebugScreens.run(ProcessInfo.processInfo.environment["DMAPS_SCREEN"], map: map)
         #endif
     }
@@ -57,6 +61,19 @@ enum DebugScreens {
                 map.showSaved(list: arg == "coffee" ? nil : arg)
             case "home":
                 map.debugExpandHome(typing: parts.count > 1 ? arg : nil)
+            case "tour":
+                // Scripted taps through search and places, for recording (times in seconds after launch).
+                let slow = ProcessInfo.processInfo.environment["DMAPS_SLOW"] == "1" ? 1 / 0.3 : 1.0
+                func at(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t * slow, execute: f) }
+                let home = map.debugHome()
+                at(2) { home.field.becomeFirstResponder() }
+                for (i, n) in (1...6).enumerated() { at(3 + Double(i) * 0.25) { home.debugType(String("coffee".prefix(n))) } }
+                at(6) { home.debugReturn() }
+                at(9) { map.debugOpenResult(0) }
+                at(12) { map.debugBack() }
+                at(14) { map.debugOpenResult(1) }
+                at(17) { map.debugBack() }
+                at(19) { home.debugClear() }
             case "focus":
                 // The collapsed bar, then 2s later the field takes focus: for recording the slide.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { map.debugFocusSearch() }

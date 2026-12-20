@@ -22,9 +22,10 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
 
     /// Distance from the screen's sides and bottom (the same gap as iOS's own floating sheets).
     static let inset: CGFloat = 8
-    /// Collapsed, the search bar is narrower than the sheet: this far in from each screen edge. It widens
-    /// to full width as the sheet opens.
-    static let collapsedSide: CGFloat = 56
+    /// Collapsed, the search bar is a short pill this wide, centered; it widens to the full sheet as the
+    /// sheet opens.
+    static let collapsedWidth: CGFloat = 200
+    private var collapsedSide: CGFloat { max(Self.inset, ((map?.view.bounds.width ?? 402) - Self.collapsedWidth) / 2) }
     private var leading: NSLayoutConstraint!
     private var trailing: NSLayoutConstraint!
     static var peekHeight: CGFloat { HomeViewController.collapsedHeight }
@@ -58,8 +59,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         nav.didMove(toParent: map)
         container.translatesAutoresizingMaskIntoConstraints = false
         topConstraint = container.topAnchor.constraint(equalTo: map.view.topAnchor, constant: map.view.bounds.height)
-        leading = container.leadingAnchor.constraint(equalTo: map.view.leadingAnchor, constant: Self.collapsedSide)
-        trailing = container.trailingAnchor.constraint(equalTo: map.view.trailingAnchor, constant: -Self.collapsedSide)
+        leading = container.leadingAnchor.constraint(equalTo: map.view.leadingAnchor, constant: collapsedSide)
+        trailing = container.trailingAnchor.constraint(equalTo: map.view.trailingAnchor, constant: -collapsedSide)
         NSLayoutConstraint.activate([
             leading,
             trailing,
@@ -147,7 +148,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// Everything that follows how open the sheet is: its width and the search bar's insets.
     private func applyOpenness() {
         let p = openness
-        let side = Self.collapsedSide + (Self.inset - Self.collapsedSide) * p
+        let side = collapsedSide + (Self.inset - collapsedSide) * p
         leading.constant = side
         trailing.constant = -side
         home.setOpenness(p)
@@ -161,7 +162,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         applyOpenness()
         map?.sheetTopChanged(topConstraint.constant, animated: true)
         let distance = abs(container.frame.minY - topConstraint.constant)
-        let spring = UISpringTimingParameters(dampingRatio: 0.88,
+        // Settling into the bar: no overshoot, which would squash the pill below its height.
+        let spring = UISpringTimingParameters(dampingRatio: d == .peek ? 1 : 0.88,
                                               initialVelocity: CGVector(dx: 0, dy: distance > 1 ? velocity / distance : 0))
         let anim = UIViewPropertyAnimator(duration: 0.42, timingParameters: spring)
         anim.addAnimations { host.layoutIfNeeded() }
@@ -216,7 +218,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             var next = current + delta
             // Resist past the top stop.
             if next < large { next = large - (large - next) * 0.3 }
-            topConstraint.constant = max(next, large - 24)
+            // Never below the collapsed bar: dragging further would squash the pill.
+            topConstraint.constant = min(max(next, large - 24), top(for: .peek))
             applyOpenness()
             host.layoutIfNeeded()
             map?.sheetTopChanged(topConstraint.constant, animated: false)
@@ -295,7 +298,9 @@ final class SheetView: UIView {
         let gap = HomeViewController.collapsedPad + (HomeViewController.openPad - HomeViewController.collapsedPad) * open
         let top = HomeViewController.fieldHeight / 2 + gap
         grabber.alpha = open
-        let path = Self.path(in: bounds, top: top, bottom: min(bottom, bounds.height - top))
+        // Radii never exceed what the shape can hold, so the pill stays a pill at any size.
+        let t = min(top, bounds.height / 2, bounds.width / 2)
+        let path = Self.path(in: bounds, top: t, bottom: min(bottom, bounds.height - t, bounds.width / 2))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shape.path = path

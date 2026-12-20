@@ -81,7 +81,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         field.returnKeyType = .search
         field.autocorrectionType = .no
         field.delegate = self
-        field.addAction(UIAction { [weak self] _ in self?.rebuild() }, for: .editingChanged)
+        field.addAction(UIAction { [weak self] _ in self?.typed() }, for: .editingChanged)
         field.translatesAutoresizingMaskIntoConstraints = false
         field.centered = true
         fieldBox.addSubview(field)
@@ -108,6 +108,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         table.accessibilityIdentifier = SheetController.scrollID
         table.register(UITableViewCell.self, forCellReuseIdentifier: "row")
         table.register(PlaceCell.self, forCellReuseIdentifier: PlaceCell.id)
+        table.estimatedRowHeight = 190
         spinner.hidesWhenStopped = true
         table.backgroundView = {
             let v = UIView()
@@ -147,11 +148,6 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         rebuild()
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        rebuild()   // recents may have changed
-    }
-
     /// 0 collapsed … 1 open: the field's fill fades in and it moves down to clear the grabber.
     func setOpenness(_ p: CGFloat) {
         guard isViewLoaded else { return }
@@ -186,25 +182,82 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     func showSearch(_ s: SearchState) {
+        let before = shownIDs
+        switch s {
+        case .loading(let q):
+            searchedQuery = q
+            if !field.isFirstResponder { field.text = q }
+            // Results already up stay until the new ones land (no blank-and-refill while typing).
+            if case .places? = searchState { return }
+        default: break
+        }
         searchState = s
-        if case .loading(let q) = s { field.text = q }
         guard isViewLoaded else { return }
         if !field.isFirstResponder { setCancelShown(true) }
+        // The same places as already shown: nothing to redo (no reload, so nothing flickers).
+        if case .places(_, let list) = s, list.map(\.id) == before, !before.isEmpty { return }
         rebuild()
         table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: false)
+    }
+
+    private var shownIDs: [String] {
+        if case .places(_, let list)? = searchState { return list.map(\.id) }
+        return []
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         let q = (textField.text ?? "").trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return false }
-        search(q)
+        liveTask?.cancel()
+        // Results for exactly this already showing (or on the way): keep them, just drop the keyboard.
+        if q == searchedQuery {
+            field.resignFirstResponder()
+            sheet?.mapController?.commitSearch(q)
+        } else {
+            search(q)
+        }
         return true
+    }
+
+    #if DEBUG
+    func debugType(_ text: String) { field.text = text; typed() }
+    func debugReturn() { _ = textFieldShouldReturn(field) }
+    func debugClear() { cancelTyping() }
+    #endif
+
+    // MARK: Live search
+
+    /// Typing searches as you go (after a short pause), so what shows while typing is the result list
+    /// itself, and the search key just commits it.
+    private var liveTask: Task<Void, Never>?
+    private var searchedQuery: String?
+    private static let livePause: Duration = .milliseconds(350)
+
+    private func typed() {
+        liveTask?.cancel()
+        let q = (field.text ?? "").trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else {
+            searchedQuery = nil
+            searchState = nil
+            rebuild()
+            sheet?.mapController?.clearSearch()
+            return
+        }
+        guard q != searchedQuery else { return }
+        liveTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.livePause)
+            guard let self, !Task.isCancelled else { return }
+            self.searchedQuery = q
+            self.sheet?.mapController?.search(q, live: true)
+        }
     }
 
     /// The X: clears what's typed and any results, and the sheet drops back to the bar.
     private func cancelTyping() {
         field.text = nil
         searchState = nil
+        searchedQuery = nil
+        liveTask?.cancel()
         field.resignFirstResponder()
         setCancelShown(false)
         rebuild()
@@ -228,6 +281,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     /// The search key (or a suggestion): search right away, keep the query in the bar, drop the keyboard.
     private func search(_ q: String) {
         field.text = q
+        searchedQuery = q
         field.resignFirstResponder()
         sheet?.mapController?.search(q)
     }
@@ -238,11 +292,8 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         guard isViewLoaded else { return }
         let typed = (field.text ?? "").trimmingCharacters(in: .whitespaces)
         spinner.stopAnimating()
-        if field.isFirstResponder || searchState == nil {
-            sections = typed.isEmpty ? homeSections() : typingSections(typed)
-        } else {
-            sections = resultSections()
-        }
+        // Typing or not, the list is the search's results: the preview and the results are one list.
+        sections = typed.isEmpty || searchState == nil ? homeSections() : resultSections()
         table.reloadData()
     }
 
@@ -261,18 +312,6 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         case nil:
             return []
         }
-    }
-
-    /// Typing: just the saved places that match, as place rows. (The search key runs the search.)
-    private func typingSections(_ typed: String) -> [(String?, [Row])] {
-        let t = typed.lowercased()
-        let places = Favorites.shared.places.filter { $0.name.lowercased().contains(t) }.prefix(8).map { p in
-            Row(title: p.name, place: p) { [weak self] in
-                self?.field.resignFirstResponder()
-                self?.sheet?.mapController?.open(p)
-            }
-        }
-        return places.isEmpty ? [] : [(nil, Array(places))]
     }
 
     // MARK: Table

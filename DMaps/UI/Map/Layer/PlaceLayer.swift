@@ -23,7 +23,17 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         let coordinate: CLLocationCoordinate2D
         let priority: Int
         let name: String
+        /// No longer on the map (data changed): drawn only to fade out where it was.
+        var leaving = false
     }
+    /// Hysteresis between frames, so adjacent zoom levels don't flip places in and out: what showed last
+    /// frame keeps a little slack to stay; something new needs clear room to appear. Names keep their side.
+    private var shownIcons: Set<String> = []
+    private var shownLabels: [String: NSTextAlignment] = [:]
+    private static let stay: CGFloat = 3     // shown: may overlap neighbours by this much before it gives way
+    private static let enter: CGFloat = 3    // new: needs this much clear space beyond the usual
+    /// Where each place's name last sat, relative to its point, so a leaving place's name fades in place.
+    private var lastLabel: [String: (offset: CGPoint, align: NSTextAlignment, color: UIColor, colorKey: String)] = [:]
 
     weak var map: MKMapView?
     /// Called when a place is tapped (nil: empty map).
@@ -63,6 +73,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Draw only when asked (the map moved, data changed) unless something is animating.
         enableSetNeedsDisplay = true
         isPaused = true
+        // Present inside the Core Animation transaction that moves the map, so pins never trail it by a frame.
+        (layer as? CAMetalLayer)?.presentsWithTransaction = true
         delegate = self
         guard let device else { return }
         queue = device.makeCommandQueue()
@@ -132,6 +144,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     func redraw() { setNeedsDisplay() }
 
+    /// Draw now, in step with the map's own frame (called from MapKit's per-frame region callback).
+    func redrawNow() {
+        guard bounds.width > 0 else { return }
+        draw()
+    }
+
     private func rebuildItems() {
         var list: [Item] = []
         let base = oursAreResults ? 5000 : 4000
@@ -155,7 +173,14 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             list.append(Item(key: a.key, mark: .apple(a), coordinate: a.coordinate, priority: 2000 + a.style.rank * 300 + Int(a.prominence * 400), name: a.name))
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.
-        items = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }
+        var next = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }
+        // Places dropped from the data (Saved toggled, search cleared…) fade out rather than vanish.
+        let keep = Set(next.map(\.key))
+        for var old in items where !keep.contains(old.key) && (alphas[old.key] ?? 0) > 0.01 {
+            old.leaving = true
+            next.append(old)
+        }
+        items = next
         itemsDirty = false
     }
 
@@ -181,6 +206,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         let bounds = self.bounds
         // Points to drawable pixels, from the drawable itself (MTKView's own scale factor can disagree).
         let scale = Float(drawableSize.width / max(bounds.width, 1))
+        // Fully faded leaving places are dropped on the next rebuild.
+        if items.contains(where: { $0.leaving && (alphas[$0.key] ?? 0) <= 0.01 }) { itemsDirty = true }
+
         // Projection taken from MapKit itself each frame: where it puts two far-apart screen points on
         // the map gives the exact scale and offset (the map is flat and north-up, so that's linear).
         // visibleMapRect alone can be slightly off from what's drawn.
@@ -236,6 +264,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             return CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)
         }
 
+        var nextIcons: Set<String> = [], nextLabels: [String: NSTextAlignment] = [:]
+        defer { shownIcons = nextIcons; shownLabels = nextLabels }
         for item in items {
             let pt = project(item.coordinate)
             guard visible.contains(pt) else { alphas[item.key] = nil; alphas["L" + item.key] = nil; continue }
@@ -267,9 +297,24 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             }
             guard let sprite else { continue }
 
+            if item.leaving {
+                let a = fade(item.key, to: 0)
+                let mini = alphas["M" + item.key] ?? 0
+                emit(sprite, at: pt, scale: 1 - (1 - Self.miniScale) * CGFloat(mini), alpha: a)
+                if let l = lastLabel[item.key], (alphas["L" + item.key] ?? 0) > 0.01,
+                   let label = Sprites.label(atlas, text: item.name, color: l.color, colorKey: l.colorKey, dark: dark, align: l.align) {
+                    let la = fade("L" + item.key, to: 0)
+                    emit(label, at: CGPoint(x: pt.x + l.offset.x, y: pt.y + l.offset.y), alpha: min(la, a))
+                }
+                continue
+            }
+
             // Hidden if it would cover something already placed (the selected one always shows).
             let ours: Bool = { if case .ours = item.mark { return true } else { return false } }()
-            let fits = selected || (grid.isFree(iconBox.insetBy(dx: -2, dy: -2)) && dots.isFree(iconBox, except: ours ? dotBox(pt) : nil))
+            let slack = shownIcons.contains(item.key) ? Self.stay : -Self.enter
+            let fits = selected || (grid.isFree(iconBox.insetBy(dx: slack, dy: slack))
+                                    && dots.isFree(iconBox.insetBy(dx: max(slack, 0), dy: max(slack, 0)), except: ours ? dotBox(pt) : nil))
+            if fits && !selected { nextIcons.insert(item.key) }
             // Our places never disappear: one with no room shrinks to a mini dot (as Apple Maps does)
             // and only its name gives way. Apple's places without room fade out.
             let a = fade(item.key, to: fits || ours ? 1 : 0)
@@ -296,21 +341,27 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             var labelBox: CGRect?
             let t = Sprites.labelLayout(item.name), h = Sprites.halo
             let size = CGSize(width: t.width + h * 2 + 1, height: t.height + h * 2)
-            let candidates: [(CGPoint, NSTextAlignment)] = selected
+            var candidates: [(CGPoint, NSTextAlignment)] = selected
                 ? [(CGPoint(x: pt.x - size.width / 2, y: pt.y + 2), .center)]
                 : [(CGPoint(x: iconBox.maxX + 1, y: pt.y - size.height / 2), .left),
                    (CGPoint(x: iconBox.minX - 1 - size.width, y: pt.y - size.height / 2), .right),
                    (CGPoint(x: pt.x - size.width / 2, y: iconBox.maxY), .center)]
+            // The side it was on last frame goes first, with slack; other sides need the full gap and more.
+            let wasOn = shownLabels[item.key]
+            if let w = wasOn, let i = candidates.firstIndex(where: { $0.1 == w }) { candidates.insert(candidates.remove(at: i), at: 0) }
             var align = NSTextAlignment.left
             for (origin, al) in candidates {
                 let box = CGRect(origin: origin, size: size)
-                if selected || (grid.isFree(box.insetBy(dx: -Self.labelGap, dy: -Self.labelGap / 2), except: iconBox) && dots.isFree(box)) { labelBox = box; align = al; break }
+                let gap = al == wasOn ? max(1, Self.labelGap - Self.stay) : Self.labelGap + Self.enter
+                if selected || (grid.isFree(box.insetBy(dx: -gap, dy: -gap / 2), except: iconBox) && dots.isFree(box)) { labelBox = box; align = al; break }
             }
+            if labelBox != nil, !selected { nextLabels[item.key] = align }
             let la = fade("L" + item.key, to: labelBox == nil ? 0 : 1)
             if let box = labelBox,
                let label = Sprites.label(atlas, text: item.name, color: labelColor, colorKey: labelKey, dark: dark, align: align) {
                 grid.insert(box.insetBy(dx: -Self.labelGap, dy: -Self.labelGap / 2))
                 emit(label, at: box.origin, alpha: min(la, a))
+                lastLabel[item.key] = (CGPoint(x: box.minX - pt.x, y: box.minY - pt.y), align, labelColor, labelKey)
             }
             newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: -8, dy: -8).union(labelBox ?? iconBox)))
         }
@@ -329,8 +380,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: sprites.count)
         }
         enc.endEncoding()
-        cmd.present(drawable)
+        // With presentsWithTransaction: commit, wait until scheduled, then present in this transaction.
         cmd.commit()
+        cmd.waitUntilScheduled()
+        drawable.present()
 
         // Keep drawing while anything fades or grows; otherwise wait to be asked.
         if animating != !isPaused {
