@@ -85,6 +85,14 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     required init(coder: NSCoder) { fatalError() }
 
+    /// A name reduced for matching: lowercase letters and digits only, without a leading "the".
+    static func nameKey(_ name: String) -> String {
+        var n = name.lowercased().folding(options: .diacriticInsensitive, locale: nil)
+        if n.hasPrefix("the ") { n.removeFirst(4) }
+        let k = String(n.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+        return k.isEmpty ? name : k
+    }
+
     /// Size of a crowded-out pin of ours, relative to the full pin.
     static let miniScale: CGFloat = 0.5
 
@@ -131,12 +139,17 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             list.append(Item(key: key, mark: .ours(p), coordinate: p.coordinate,
                              priority: key == selectedKey ? 100_000 : base + rating, name: p.name))
         }
-        // Apple's places, minus any that are already ours (same spot, within ~30m).
-        let ourPoints = list.map { MKMapPoint($0.coordinate) }
-        let near = 30 * MKMapPointsPerMeterAtLatitude(map?.region.center.latitude ?? 40.7)
+        // Apple's places, minus any that are already ours: the same name, within ~60m. (Distance alone
+        // dropped nearly all of Apple's places wherever ours are dense.)
+        let ourSpots = list.map { (point: MKMapPoint($0.coordinate), name: Self.nameKey($0.name)) }
+        let near = 60 * MKMapPointsPerMeterAtLatitude(map?.region.center.latitude ?? 40.7)
         for a in apple {
-            let p = MKMapPoint(a.coordinate)
-            if ourPoints.contains(where: { abs($0.x - p.x) < near && abs($0.y - p.y) < near }) { continue }
+            let p = MKMapPoint(a.coordinate), n = Self.nameKey(a.name)
+            let dup = ourSpots.contains { o in
+                abs(o.point.x - p.x) < near && abs(o.point.y - p.y) < near
+                    && (o.name == n || o.name.hasPrefix(n) || n.hasPrefix(o.name))
+            }
+            if dup { continue }
             list.append(Item(key: a.key, mark: .apple(a), coordinate: a.coordinate, priority: 2000 + a.style.rank * 300, name: a.name))
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.

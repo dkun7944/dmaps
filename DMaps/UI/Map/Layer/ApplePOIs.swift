@@ -79,27 +79,44 @@ final class ApplePOIStore {
     func load(_ region: MKCoordinateRegion) {
         guard region.span.latitudeDelta < Self.maxSpan else { return }
         let rect = Self.mapRect(region)
-        // Already covered by an earlier fetch: nothing to do.
+        // Already covered by earlier fetches: nothing to do.
         if fetched.contains(where: { $0.contains(rect) }) { return }
         task?.cancel()
         task = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))   // wait for the map to settle
             guard !Task.isCancelled else { return }
-            // A little beyond the screen, so short pans don't need another fetch.
+            // A little beyond the screen, so short pans don't need another fetch. Apple returns only the
+            // ~50 places nearest the middle of a request, so the area goes in 3×3 tiles to cover it all.
             var r = region
             r.span.latitudeDelta *= 1.6; r.span.longitudeDelta *= 1.6
-            let req = MKLocalPointsOfInterestRequest(coordinateRegion: r)
-            req.pointOfInterestFilter = .includingAll
-            guard let resp = try? await MKLocalSearch(request: req).start(), !Task.isCancelled, let self else { return }
-            for item in resp.mapItems {
-                guard let name = item.name, !name.isEmpty else { continue }
-                let c = item.placemark.coordinate
-                let key = "a:\(name)|\(Int(c.latitude * 1e5))|\(Int(c.longitude * 1e5))"
-                self.all[key] = ApplePOI(key: key, name: name, coordinate: c, category: item.pointOfInterestCategory)
+            let n = 3
+            let dLat = r.span.latitudeDelta / Double(n), dLon = r.span.longitudeDelta / Double(n)
+            var tiles: [MKCoordinateRegion] = []
+            for row in 0..<n { for col in 0..<n {
+                let c = CLLocationCoordinate2D(latitude: r.center.latitude + (Double(row) - Double(n - 1) / 2) * dLat,
+                                               longitude: r.center.longitude + (Double(col) - Double(n - 1) / 2) * dLon)
+                tiles.append(MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: dLat, longitudeDelta: dLon)))
+            } }
+            // Middle tile first: it's what's on screen.
+            tiles.sort { abs($0.center.latitude - r.center.latitude) + abs($0.center.longitude - r.center.longitude)
+                       < abs($1.center.latitude - r.center.latitude) + abs($1.center.longitude - r.center.longitude) }
+            for tile in tiles {
+                guard let self, !Task.isCancelled else { return }
+                let tr = Self.mapRect(tile)
+                if self.fetched.contains(where: { $0.contains(tr) }) { continue }
+                let req = MKLocalPointsOfInterestRequest(coordinateRegion: tile)
+                req.pointOfInterestFilter = .includingAll
+                guard let resp = try? await MKLocalSearch(request: req).start(), !Task.isCancelled else { continue }
+                for item in resp.mapItems {
+                    guard let name = item.name, !name.isEmpty else { continue }
+                    let c = item.placemark.coordinate
+                    let key = "a:\(name)|\(Int(c.latitude * 1e5))|\(Int(c.longitude * 1e5))"
+                    self.all[key] = ApplePOI(key: key, name: name, coordinate: c, category: item.pointOfInterestCategory)
+                }
+                self.fetched.append(tr)
+                if self.fetched.count > 200 { self.fetched.removeFirst() }
+                self.onChange?()
             }
-            self.fetched.append(Self.mapRect(r))
-            if self.fetched.count > 40 { self.fetched.removeFirst() }
-            self.onChange?()
         }
     }
 
