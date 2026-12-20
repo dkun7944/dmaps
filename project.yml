@@ -1,0 +1,26 @@
+name: DMaps
+options:
+  bundleIdPrefix: com.codalabs
+  deploymentTarget:
+    iOS: "18.0"
+configFiles:
+  Debug: Config/Secrets.xcconfig
+  Release: Config/Secrets.xcconfig
+settings:
+  base:
+    DEVELOPMENT_TEAM: M24FQVR7AD
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  DMaps:
+    type: application
+    platform: iOS
+    sources: [DMaps]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.codalabs.dmaps
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: DMaps/App/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO

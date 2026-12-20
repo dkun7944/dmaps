@@ -1,0 +1,59 @@
+# DMaps
+
+A calm maps app for iOS: Apple's map renderer with Google's place data. UIKit only, no third-party
+dependencies. Shares DMail's design system (`DMaps/Design/` is copied from `still-mail/DMail/Design/`).
+
+- **Search what's on screen**: a search only returns places inside the visible map (Places API (New)
+  Text Search with a `locationRestriction` rectangle), because in NYC you usually search a few blocks.
+  Move the map and "Search this area" appears.
+- **Results sheet** over the map (never dims it): rating, price, category, open/closed and walking time,
+  with a photo thumbnail. Tap a row or a pin to open the place.
+- **Place page**: photos first, then Directions (Apple Maps subway/walk/drive, or Google Maps), Save,
+  Call, Website, hours (today in bold), address (tap to copy) and reviews.
+- **Saved places** stay on this phone only (`favorites.json` in Application Support) and show as amber
+  star pins when you're not searching.
+- **Map styles**: Muted (default), Standard and Satellite. Apple's subway and bus stops stay on the map.
+  Every other place comes from Google.
+
+## Run it
+
+```sh
+brew install xcodegen
+cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig   # then add your key (below)
+xcodegen generate && open DMaps.xcodeproj
+```
+
+With no key, the app runs on invented sample places in the East Village.
+
+### Google key (one-time)
+
+1. In https://console.cloud.google.com, open your project, then **APIs & Services → Library →
+   Places API (New) → Enable**.
+2. **Credentials → Create credentials → API key**. Restrict it to **iOS apps** with bundle ID
+   `com.codalabs.dmaps`, and to the **Places API (New)**.
+3. Put it in `Config/Secrets.xcconfig`: `GOOGLE_PLACES_API_KEY = AIza...`
+
+### Cost
+
+A search uses the Text Search Enterprise tier, opening a place uses Place Details with reviews, and each
+photo shown is one Place Photos call. Photos are cached on disk, so places you reopen cost nothing.
+Check current prices and the monthly free usage at https://developers.google.com/maps/billing-and-pricing/pricing.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `Design/` | DMail's theme tokens and components (top bar, frosted capsules, menus, toasts, search field) |
+| `Places/` | `Place` model, `PlacesAPI` (REST client), `PhotoCache` |
+| `Storage/` | `Favorites` |
+| `UI/Map/` | Map screen, pins, recent searches |
+| `UI/Results/` | Bottom sheet and the results list |
+| `UI/Place/` | Place page, photo strip, full-screen photo viewer |
+| `Demo/` | Sample places for running without a key |
+| `scripts/shots.sh` | Screenshots on sample data in a "DMapsShots" simulator (`map results:coffee place:pizza photos:coffee saved`) |
+| `scripts/device.sh` | Builds, installs and launches on the connected iPhone |
+
+## Not yet
+
+Subway routes drawn on the map (MapKit has no public transit routing; would need MTA GTFS data),
+autocomplete while typing, iCloud sync for saved places, lists/tags for saved places.
