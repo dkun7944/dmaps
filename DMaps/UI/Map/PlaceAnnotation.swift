@@ -37,7 +37,9 @@ final class PlaceAnnotationView: MKAnnotationView {
     private let dotEmoji = UILabel()
     // Selected balloon: 40pt head, tip at the place.
     private let balloon = UIView()
-    private let balloonShape = CAShapeLayer()
+    private let balloonShape = CAShapeLayer()      // shadow
+    private let balloonFill = CAGradientLayer()
+    private let balloonRing = CAShapeLayer()
     private let balloonEmoji = UILabel()
     private static let head: CGFloat = 40
     private static let tipLength: CGFloat = 12
@@ -54,13 +56,16 @@ final class PlaceAnnotationView: MKAnnotationView {
 
         dot.frame = bounds
         dot.layer.cornerRadius = s / 2
-        dot.layer.borderWidth = 1 / UIScreen.main.scale
+        // Apple's dots: a ~2pt ring around a top-lit gradient.
+        dot.layer.borderWidth = 2
         dot.layer.shadowColor = UIColor.black.cgColor
         dot.layer.shadowOpacity = 0.22
         dot.layer.shadowRadius = 1.5
         dot.layer.shadowOffset = CGSize(width: 0, height: 0.5)
         dotFill.frame = dot.bounds
         dotFill.cornerRadius = s / 2
+        dotFill.startPoint = CGPoint(x: 0.5, y: 0)
+        dotFill.endPoint = CGPoint(x: 0.5, y: 1)
         dot.layer.addSublayer(dotFill)
         dotEmoji.font = Self.emojiFont
         dotEmoji.textAlignment = .center
@@ -75,13 +80,24 @@ final class PlaceAnnotationView: MKAnnotationView {
         balloon.layer.anchorPoint = CGPoint(x: 0.5, y: 1)
         balloon.center = CGPoint(x: s / 2, y: s / 2)
         balloonShape.path = Self.balloonPath(head: h, tip: Self.tipLength)
-        balloonShape.lineWidth = 1 / UIScreen.main.scale
+        balloonShape.fillColor = UIColor.black.cgColor
         balloonShape.shadowColor = UIColor.black.cgColor
         balloonShape.shadowOpacity = 0.3
         balloonShape.shadowRadius = 4
         balloonShape.shadowOffset = CGSize(width: 0, height: 2)
         balloonShape.shadowPath = balloonShape.path
         balloon.layer.addSublayer(balloonShape)
+        balloonFill.frame = balloon.bounds
+        balloonFill.startPoint = CGPoint(x: 0.5, y: 0)
+        balloonFill.endPoint = CGPoint(x: 0.5, y: 1)
+        let mask = CAShapeLayer()
+        mask.path = balloonShape.path
+        balloonFill.mask = mask
+        balloon.layer.addSublayer(balloonFill)
+        balloonRing.path = balloonShape.path
+        balloonRing.fillColor = nil
+        balloonRing.lineWidth = 2
+        balloon.layer.addSublayer(balloonRing)
         balloonEmoji.font = Self.emojiFont.withSize(21)
         balloonEmoji.textAlignment = .center
         balloonEmoji.frame = CGRect(x: 0, y: -1, width: h, height: h)
@@ -119,13 +135,16 @@ final class PlaceAnnotationView: MKAnnotationView {
         guard let place = (annotation as? PlaceAnnotation)?.place else { return }
         let dark = traitCollection.userInterfaceStyle == .dark
         let closed = place.closedForGood == true
-        // The map buttons' colors: near-black in dark mode, near-white in light, hairline edge.
-        let fill = dark ? UIColor(white: 0.1, alpha: 0.88) : UIColor(white: 1, alpha: 0.92)
-        let edge = Chrome.border.resolvedColor(with: traitCollection).cgColor
-        dotFill.colors = [fill.cgColor, fill.cgColor]
-        dot.layer.borderColor = edge
-        balloonShape.fillColor = (dark ? UIColor(white: 0.1, alpha: 0.95) : UIColor.white).cgColor
-        balloonShape.strokeColor = edge
+        // Apple's dot construction in our neutral colors: top-lit gradient, 2pt ring. The ring is white
+        // on the light map and a deep navy close to the dark map's own color, as Apple's are.
+        let gradient = dark ? [UIColor(red: 0.27, green: 0.28, blue: 0.31, alpha: 1), UIColor(red: 0.11, green: 0.115, blue: 0.13, alpha: 1)]
+                            : [UIColor.white, UIColor(red: 0.90, green: 0.90, blue: 0.92, alpha: 1)]
+        let ring = (dark ? UIColor(red: 0.09, green: 0.11, blue: 0.16, alpha: 1) : UIColor.white).cgColor
+        dotFill.colors = gradient.map(\.cgColor)
+        dot.layer.borderColor = ring
+        dot.layer.shadowOpacity = dark ? 0.35 : 0.28
+        balloonFill.colors = gradient.map(\.cgColor)
+        balloonRing.strokeColor = ring
         dotEmoji.text = place.emoji
         balloonEmoji.text = place.emoji
         dot.alpha = isSelected ? 0 : (closed ? 0.45 : 1)
