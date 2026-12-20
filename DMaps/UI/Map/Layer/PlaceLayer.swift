@@ -85,6 +85,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     required init(coder: NSCoder) { fatalError() }
 
+    /// See-through in probe runs (DMAPS_PROBE=1), so MapKit's reference dots show under our pins.
+    private static let probeAlpha: Float = ProcessInfo.processInfo.environment["DMAPS_PROBE"] == "1" ? 0.35 : 1
+
     // MARK: Data
 
     func setOurs(_ places: [Place], results: Bool) {
@@ -160,10 +163,15 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         let bounds = self.bounds
         // Points to drawable pixels, from the drawable itself (MTKView's own scale factor can disagree).
         let scale = Float(drawableSize.width / max(bounds.width, 1))
-        let rect = map.visibleMapRect
+        // Projection taken from MapKit itself each frame: where it puts two far-apart screen points on
+        // the map gives the exact scale and offset (the map is flat and north-up, so that's linear).
+        // visibleMapRect alone can be slightly off from what's drawn.
+        let a = MKMapPoint(map.convert(CGPoint(x: 0, y: 0), toCoordinateFrom: self))
+        let b = MKMapPoint(map.convert(CGPoint(x: bounds.width, y: bounds.height), toCoordinateFrom: self))
+        let sx = bounds.width / (b.x - a.x), sy = bounds.height / (b.y - a.y)
         func project(_ c: CLLocationCoordinate2D) -> CGPoint {
             let p = MKMapPoint(c)
-            return CGPoint(x: (p.x - rect.minX) / rect.width * bounds.width, y: (p.y - rect.minY) / rect.height * bounds.height)
+            return CGPoint(x: (p.x - a.x) * sx, y: (p.y - a.y) * sy)
         }
 
         atlas.beginFrame()
@@ -186,8 +194,11 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             guard alpha > 0.01 else { return }
             let w = e.size.width * s, h = e.size.height * s
             let x = origin.x - e.anchor.x * s, y = origin.y - e.anchor.y * s
-            sprites.append(SpriteInstance(rect: SIMD4(Float(x) * scale, Float(y) * scale, Float(w) * scale, Float(h) * scale),
-                                          uv: e.uv, alpha: alpha))
+            // Snapped to whole pixels at rest, so text and edges stay sharp (not while growing).
+            let px = s == 1 ? (Float(x) * scale).rounded() : Float(x) * scale
+            let py = s == 1 ? (Float(y) * scale).rounded() : Float(y) * scale
+            sprites.append(SpriteInstance(rect: SIMD4(px, py, Float(w) * scale, Float(h) * scale),
+                                          uv: e.uv, alpha: alpha * Self.probeAlpha))
         }
 
         let margin: CGFloat = 80
@@ -213,6 +224,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     let d = Sprites.chipSize
                     iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
                 }
+                // Names take Apple's colors for the same kind of place.
+                let style = ApplePOIStyle(p.poiCategory)
+                labelColor = style.labelColor(dark: dark)
+                labelKey = "apple-" + style.key
                 if p.closedForGood == true { labelColor = Theme.Color.textTertiary.resolvedColor(with: traitCollection); labelKey = "tertiary" }
             case .apple(let a):
                 let style = a.style
@@ -236,23 +251,25 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             grid.insert(iconBox)
 
             // The name: right of the mark, else left, else below (selected: always below).
+            // Text reads toward its place: left-aligned on the right, right-aligned on the left, centered below.
             var labelBox: CGRect?
-            if let label = Sprites.label(atlas, text: item.name, color: labelColor, colorKey: labelKey, dark: dark, centered: selected) {
-                let size = label.size
-                let candidates: [CGPoint] = selected
-                    ? [CGPoint(x: pt.x - size.width / 2, y: pt.y + 2)]
-                    : [CGPoint(x: iconBox.maxX + 1, y: pt.y - size.height / 2),
-                       CGPoint(x: iconBox.minX - 1 - size.width, y: pt.y - size.height / 2),
-                       CGPoint(x: pt.x - size.width / 2, y: iconBox.maxY)]
-                for origin in candidates {
-                    let box = CGRect(origin: origin, size: size)
-                    if selected || grid.isFree(box.insetBy(dx: 1, dy: 1)) { labelBox = box; break }
-                }
-                let la = fade("L" + item.key, to: labelBox == nil ? 0 : 1)
-                if let box = labelBox {
-                    grid.insert(box.insetBy(dx: 1, dy: 1))
-                    emit(label, at: box.origin, alpha: min(la, a))
-                }
+            let t = Sprites.labelLayout(item.name), h = Sprites.halo
+            let size = CGSize(width: t.width + h * 2 + 1, height: t.height + h * 2)
+            let candidates: [(CGPoint, NSTextAlignment)] = selected
+                ? [(CGPoint(x: pt.x - size.width / 2, y: pt.y + 2), .center)]
+                : [(CGPoint(x: iconBox.maxX + 1, y: pt.y - size.height / 2), .left),
+                   (CGPoint(x: iconBox.minX - 1 - size.width, y: pt.y - size.height / 2), .right),
+                   (CGPoint(x: pt.x - size.width / 2, y: iconBox.maxY), .center)]
+            var align = NSTextAlignment.left
+            for (origin, al) in candidates {
+                let box = CGRect(origin: origin, size: size)
+                if selected || grid.isFree(box.insetBy(dx: 1, dy: 1)) { labelBox = box; align = al; break }
+            }
+            let la = fade("L" + item.key, to: labelBox == nil ? 0 : 1)
+            if let box = labelBox,
+               let label = Sprites.label(atlas, text: item.name, color: labelColor, colorKey: labelKey, dark: dark, align: align) {
+                grid.insert(box.insetBy(dx: 1, dy: 1))
+                emit(label, at: box.origin, alpha: min(la, a))
             }
             newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: -8, dy: -8).union(labelBox ?? iconBox)))
         }

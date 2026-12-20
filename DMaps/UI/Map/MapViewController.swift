@@ -195,6 +195,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let shown = query != nil ? results
             : Favorites.shared.places.filter { savedList == nil || ($0.lists ?? []).contains(savedList!) }
         placeLayer.setOurs(shown, results: query != nil)
+        #if DEBUG
+        probeIfAsked()
+        #endif
     }
 
     /// Apple's places near what's on screen; none while zoomed out.
@@ -243,6 +246,22 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             }
         }
     }
+
+    #if DEBUG
+    /// DMAPS_PROBE=1: MapKit draws a small red dot at each of our places' coordinates, under our pins,
+    /// to check the layer's projection against MapKit's own.
+    func probeIfAsked() {
+        guard ProcessInfo.processInfo.environment["DMAPS_PROBE"] == "1" else { return }
+        map.removeOverlays(map.overlays)
+        map.addOverlays(placeLayer.shownPlaces.map { MKCircle(center: $0.coordinate, radius: 1.5) })
+    }
+
+    func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+        let r = MKCircleRenderer(overlay: overlay)
+        r.fillColor = .systemRed
+        return r
+    }
+    #endif
 
     /// Every frame of a pan or zoom: the layer follows the map.
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {

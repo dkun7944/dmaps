@@ -100,7 +100,7 @@ enum Sprites {
 
     /// Apple's own place dot: the category's color as a top-lit gradient, white glyph, 2pt ring.
     static func appleDot(_ atlas: SpriteAtlas, style: ApplePOIStyle, dark: Bool) -> SpriteAtlas.Entry? {
-        let symbol = style.symbol, color = style.color
+        let symbol = style.symbol
         let d = appleSize, pad = shadowPad, side = d + pad * 2
         return atlas.sprite("apple|\(style.key)|\(dark)", size: CGSize(width: side, height: side),
                             anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
@@ -109,9 +109,9 @@ enum Sprites {
             ctx.setFillColor(ring(dark).cgColor)
             ctx.fillEllipse(in: outer)
             ctx.setShadow(offset: .zero, blur: 0, color: nil)
-            gradient(in: outer.insetBy(dx: 2, dy: 2), colors: [color.shaded(1.12), color.shaded(0.88)], ctx: ctx)
+            gradient(in: outer.insetBy(dx: 2, dy: 2), colors: style.dotGradient(dark: dark), ctx: ctx)
             let cfg = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-            if let img = UIImage(systemName: symbol, withConfiguration: cfg)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+            if let img = UIImage(systemName: symbol, withConfiguration: cfg)?.withTintColor(style.glyphColor(dark: dark), renderingMode: .alwaysOriginal) {
                 let s = img.size
                 img.draw(in: CGRect(x: (side - s.width) / 2, y: (side - s.height) / 2, width: s.width, height: s.height))
             }
@@ -144,29 +144,67 @@ enum Sprites {
         }
     }
 
-    /// A map label: semibold 11pt, up to two lines, with a halo in the map's own color.
-    static func label(_ atlas: SpriteAtlas, text: String, color: UIColor, colorKey: String, dark: Bool, centered: Bool) -> SpriteAtlas.Entry? {
-        let para = NSMutableParagraphStyle()
-        para.alignment = centered ? .center : .left
-        para.lineBreakMode = .byTruncatingTail
-        let attrs: [NSAttributedString.Key: Any] = [.font: labelFont, .paragraphStyle: para]
-        let bound = (text as NSString).boundingRect(with: CGSize(width: labelWidth, height: 30), options: [.usesLineFragmentOrigin],
+    /// Where a name's lines break: one line if it's short, otherwise the narrowest width that still fits
+    /// in two lines (so the two come out about even, as Apple's do), and three only if two can't hold
+    /// it. Never cut short with "…".
+    static func labelLayout(_ text: String) -> CGSize {
+        if let s = layouts[text] { return s }
+        let attrs: [NSAttributedString.Key: Any] = [.font: labelFont]
+        func measure(_ w: CGFloat) -> CGSize {
+            let r = (text as NSString).boundingRect(with: CGSize(width: w, height: 200), options: [.usesLineFragmentOrigin],
                                                     attributes: attrs, context: nil)
-        let halo: CGFloat = 1.5
-        let size = CGSize(width: ceil(bound.width) + halo * 2 + 1, height: min(ceil(bound.height), 28) + halo * 2)
-        return atlas.sprite("label|\(text)|\(colorKey)|\(dark)|\(centered)", size: size, anchor: .zero) { _ in
-            let box = CGRect(x: halo, y: halo, width: size.width - halo * 2, height: size.height - halo * 2)
-            var haloAttrs = attrs
-            haloAttrs[.foregroundColor] = dark ? UIColor(white: 0.08, alpha: 1) : UIColor.white
+            return CGSize(width: ceil(r.width), height: ceil(r.height))
+        }
+        let line = labelFont.lineHeight
+        let single = measure(1000)
+        var result = single
+        if single.width > oneLineMax {
+            func lines(_ s: CGSize) -> Int { Int((s.height / line).rounded()) }
+            for maxLines in [2, 3] {
+                var lo = single.width / CGFloat(maxLines), hi = maxWidth
+                guard lines(measure(hi)) <= maxLines else { continue }
+                while hi - lo > 2 {
+                    let mid = (lo + hi) / 2
+                    if lines(measure(mid)) <= maxLines { hi = mid } else { lo = mid }
+                }
+                result = measure(hi)
+                break
+            }
+            if result == single { result = measure(maxWidth) }   // very long: wrap at the widest
+        }
+        layouts[text] = result
+        return result
+    }
+    nonisolated(unsafe) private static var layouts: [String: CGSize] = [:]
+    private static let oneLineMax: CGFloat = 96
+    private static let maxWidth: CGFloat = 150
+    static let halo: CGFloat = 1.5
+
+    /// The map's own ground color, which Apple uses for the halo behind its labels.
+    static func haloColor(_ dark: Bool) -> UIColor {
+        dark ? UIColor(red: 0.12, green: 0.15, blue: 0.22, alpha: 1) : UIColor(red: 0.95, green: 0.94, blue: 0.91, alpha: 1)
+    }
+
+    /// A map label: semibold 11pt, wrapped as above, with a halo in the map's ground color.
+    static func label(_ atlas: SpriteAtlas, text: String, color: UIColor, colorKey: String, dark: Bool,
+                      align: NSTextAlignment) -> SpriteAtlas.Entry? {
+        let text_ = labelLayout(text)
+        let halo = Self.halo
+        let size = CGSize(width: text_.width + halo * 2 + 1, height: text_.height + halo * 2)
+        return atlas.sprite("label|\(text)|\(colorKey)|\(dark)|\(align.rawValue)", size: size, anchor: .zero) { _ in
+            let para = NSMutableParagraphStyle()
+            para.alignment = align
+            para.lineBreakMode = .byWordWrapping
+            let box = CGRect(x: halo, y: halo, width: text_.width + 1, height: text_.height + 1)
+            var attrs: [NSAttributedString.Key: Any] = [.font: labelFont, .paragraphStyle: para, .foregroundColor: haloColor(dark)]
             // A soft halo: the text stamped around a small circle in the map's color, then the text.
             for i in 0..<12 {
                 let a = CGFloat(i) / 12 * .pi * 2
                 (text as NSString).draw(with: box.offsetBy(dx: cos(a) * halo, dy: sin(a) * halo),
-                                        options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: haloAttrs, context: nil)
+                                        options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
             }
-            var fill = attrs
-            fill[.foregroundColor] = color
-            (text as NSString).draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: fill, context: nil)
+            attrs[.foregroundColor] = color
+            (text as NSString).draw(with: box, options: [.usesLineFragmentOrigin], attributes: attrs, context: nil)
         }
     }
 
