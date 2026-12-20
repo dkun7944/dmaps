@@ -73,7 +73,6 @@ final class SpriteAtlas {
 /// How each kind of mark is drawn. Sizes are in points.
 enum Sprites {
     static let chipSize: CGFloat = 24        // our resting pins
-    static let appleSize: CGFloat = 22       // Apple's places, as Apple draws them
     static let balloonHead: CGFloat = 40     // selected
     static let balloonTip: CGFloat = 12
     static let labelFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
@@ -95,26 +94,6 @@ enum Sprites {
             gradient(in: outer.insetBy(dx: 2, dy: 2), colors: neutral(dark), ctx: ctx)
             drawEmoji(emoji, size: 10.5, center: CGPoint(x: side / 2, y: side / 2))
             ctx.endTransparencyLayer()
-        }
-    }
-
-    /// Apple's own place dot: the category's color as a top-lit gradient, white glyph, 2pt ring.
-    static func appleDot(_ atlas: SpriteAtlas, style: ApplePOIStyle, dark: Bool) -> SpriteAtlas.Entry? {
-        let symbol = style.symbol
-        let d = appleSize, pad = shadowPad, side = d + pad * 2
-        return atlas.sprite("apple|\(style.key)|\(dark)", size: CGSize(width: side, height: side),
-                            anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
-            let outer = CGRect(x: pad, y: pad, width: d, height: d)
-            ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 2.5, color: UIColor(white: 0, alpha: 0.3).cgColor)
-            ctx.setFillColor(ring(dark).cgColor)
-            ctx.fillEllipse(in: outer)
-            ctx.setShadow(offset: .zero, blur: 0, color: nil)
-            gradient(in: outer.insetBy(dx: 2, dy: 2), colors: style.dotGradient(dark: dark), ctx: ctx)
-            let cfg = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-            if let img = UIImage(systemName: symbol, withConfiguration: cfg)?.withTintColor(style.glyphColor(dark: dark), renderingMode: .alwaysOriginal) {
-                let s = img.size
-                img.draw(in: CGRect(x: (side - s.width) / 2, y: (side - s.height) / 2, width: s.width, height: s.height))
-            }
         }
     }
 
@@ -255,3 +234,4 @@ extension UIColor {
         return UIColor(hue: h, saturation: min(1, s * sat), brightness: min(1, v * brightness), alpha: a)
     }
 }
+

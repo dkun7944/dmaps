@@ -10,6 +10,13 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private let applePOIs = ApplePOIStore()
     /// Top right, as in Apple Maps: map style above, my location below.
     private let controls = ChromeCapsule(vertical: true)
+    /// The Saved toggle under the map controls: on shows only saved places, off only Apple's.
+    private let savedToggle = ChromeCapsule()
+    private var savedButton: UIButton?
+    private var savedOn: Bool {
+        get { UserDefaults.standard.object(forKey: "mapShowsSaved") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "mapShowsSaved") }
+    }
     private let location = CLLocationManager()
     private let searchAreaButton = ChromeCapsule()
 
@@ -62,9 +69,14 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         controls.addButton(symbol: "map", label: "Map style", menu: { [weak self] in self?.styleMenu() ?? [] })
         controls.addButton(symbol: "location", label: "My location") { [weak self] in self?.centerOnUser() }
         view.addSubview(controls)
+        savedButton = savedToggle.addButton(symbol: "star", label: "Saved places") { [weak self] in self?.toggleSaved() }
+        updateSavedButton()
+        view.addSubview(savedToggle)
         NSLayoutConstraint.activate([
             controls.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
             controls.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Theme.Space.m),
+            savedToggle.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: Theme.Space.s),
+            savedToggle.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
         ])
 
         setUpSearchAreaButton()
@@ -137,14 +149,15 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// The map buttons step aside once the sheet comes up past them, as in Apple Maps.
     func sheetTopChanged(_ top: CGFloat, animated: Bool) {
-        let hidden = top < controls.frame.maxY + Theme.Space.s
+        let hidden = top < savedToggle.frame.maxY + Theme.Space.s
         guard (controls.alpha == 0) != hidden else { return }
-        let change = { self.controls.alpha = hidden ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
+        let change = { self.controls.alpha = hidden ? 0 : 1; self.savedToggle.alpha = hidden ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
         animated ? UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState], animations: change) : change()
     }
 
     /// A saved list (or all saved places) in the sheet, and only its pins on the map.
     func showSaved(list: String?) {
+        if !savedOn { savedOn = true; updateSavedButton(); refreshApplePOIs() }
         searchTask?.cancel()
         query = nil
         results = []
@@ -190,9 +203,26 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     // MARK: Pins
 
+    /// Saved on: only saved places. Off: only Apple's. (Search results show either way.)
+    private func toggleSaved() {
+        savedOn.toggle()
+        updateSavedButton()
+        reloadPins()
+        refreshApplePOIs()
+    }
+
+    private func updateSavedButton() {
+        guard let b = savedButton, var c = b.configuration else { return }
+        c.image = Theme.symbol(savedOn ? "star.fill" : "star", size: 16, weight: .medium)
+        c.baseForegroundColor = savedOn ? .systemYellow : Theme.Color.textPrimary
+        b.configuration = c
+        b.accessibilityValue = savedOn ? "On" : "Off"
+    }
+
     /// Search results when there's a search, otherwise saved places.
     func reloadPins() {
         let shown = query != nil ? results
+            : !savedOn && savedList == nil ? []
             : Favorites.shared.places.filter { savedList == nil || ($0.lists ?? []).contains(savedList!) }
         placeLayer.setOurs(shown, results: query != nil)
         #if DEBUG
@@ -203,7 +233,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// Apple's places near what's on screen; none while zoomed out.
     private func refreshApplePOIs() {
         let r = map.region
-        guard r.span.latitudeDelta < ApplePOIStore.maxSpan else { return placeLayer.setApple([]) }
+        guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn else { return placeLayer.setApple([]) }
         let pad = 1.5
         placeLayer.setApple(applePOIs.all.values.filter {
             abs($0.coordinate.latitude - r.center.latitude) < r.span.latitudeDelta * pad

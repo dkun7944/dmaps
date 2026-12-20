@@ -95,6 +95,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     /// Size of a crowded-out pin of ours, relative to the full pin.
     static let miniScale: CGFloat = 0.5
+    /// Clear space every name keeps around it (half that above and below), so names don't pack tight.
+    static let labelGap: CGFloat = 5
 
     /// See-through in probe runs (DMAPS_PROBE=1), so MapKit's reference dots show under our pins.
     private static let probeAlpha: Float = ProcessInfo.processInfo.environment["DMAPS_PROBE"] == "1" ? 0.35 : 1
@@ -258,9 +260,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 }
                 if p.closedForGood == true { labelColor = Theme.Color.textTertiary.resolvedColor(with: traitCollection); labelKey = "tertiary" }
             case .apple(let a):
-                let style = a.style
-                sprite = Sprites.appleDot(atlas, style: style, dark: dark)
-                let d = Sprites.appleSize
+                // Same emoji pin as ours.
+                sprite = Sprites.chip(atlas, emoji: a.emoji, dark: dark, closed: false)
+                let d = Sprites.chipSize
                 iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
             }
             guard let sprite else { continue }
@@ -302,12 +304,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             var align = NSTextAlignment.left
             for (origin, al) in candidates {
                 let box = CGRect(origin: origin, size: size)
-                if selected || (grid.isFree(box.insetBy(dx: 1, dy: 1)) && dots.isFree(box)) { labelBox = box; align = al; break }
+                if selected || (grid.isFree(box.insetBy(dx: -Self.labelGap, dy: -Self.labelGap / 2), except: iconBox) && dots.isFree(box)) { labelBox = box; align = al; break }
             }
             let la = fade("L" + item.key, to: labelBox == nil ? 0 : 1)
             if let box = labelBox,
                let label = Sprites.label(atlas, text: item.name, color: labelColor, colorKey: labelKey, dark: dark, align: align) {
-                grid.insert(box.insetBy(dx: 1, dy: 1))
+                grid.insert(box.insetBy(dx: -Self.labelGap, dy: -Self.labelGap / 2))
                 emit(label, at: box.origin, alpha: min(la, a))
             }
             newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: -8, dy: -8).union(labelBox ?? iconBox)))

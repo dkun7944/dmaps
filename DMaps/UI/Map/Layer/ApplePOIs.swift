@@ -55,14 +55,6 @@ struct ApplePOIStyle {
         self.color = color
         self.rank = rank
     }
-
-    /// Apple's dot fill: vivid on the light map; on the dark map the softened tint, with a dark glyph.
-    func dotGradient(dark: Bool) -> [UIColor] {
-        dark ? [color.shaded(0.95, saturation: 0.6), color.shaded(0.72, saturation: 0.75)]
-             : [color.shaded(1.12), color.shaded(0.88)]
-    }
-
-    func glyphColor(dark: Bool) -> UIColor { dark ? color.shaded(0.2, saturation: 0.8) : .white }
 }
 
 /// Fetches Apple's places for the visible area and keeps them, so panning back is instant.
@@ -151,4 +143,29 @@ final class ApplePOIStore {
                                                   longitude: r.center.longitude + r.span.longitudeDelta / 2))
         return MKMapRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
     }
+}
+
+extension ApplePOI {
+    /// The same emoji pins as ours: from the name first (the rules our places use), else Apple's category.
+    var emoji: String {
+        let n = " " + name.lowercased().folding(options: .diacriticInsensitive, locale: nil) + " "
+        if category == .publicTransport {
+            if n.contains(" stop ") || n.contains(" bus") { return "🚏" }
+            if n.contains("ferry") { return "⛴️" }
+            return "🚇"
+        }
+        for (word, e) in Place.nameWords where n.contains(word) { return e }
+        return category.flatMap { Self.categoryEmoji[$0] } ?? "📍"
+    }
+
+    private static let categoryEmoji: [MKPointOfInterestCategory: String] = [
+        .restaurant: "🍽️", .cafe: "☕️", .bakery: "🥐", .foodMarket: "🧺", .brewery: "🍺", .winery: "🍷",
+        .nightlife: "🍸", .distillery: "🥃", .store: "🛍️", .pharmacy: "💊", .hospital: "🏥",
+        .park: "🌳", .nationalPark: "🏞️", .beach: "🏖️", .campground: "⛺️", .zoo: "🦁", .aquarium: "🐠",
+        .amusementPark: "🎢", .museum: "🏛️", .theater: "🎭", .movieTheater: "🎬", .musicVenue: "🎵",
+        .library: "📚", .landmark: "⭐️", .castle: "🏰", .nationalMonument: "🗽", .stadium: "🏟️",
+        .fitnessCenter: "🏋️", .airport: "✈️", .parking: "🅿️", .gasStation: "⛽️", .evCharger: "🔌",
+        .hotel: "🏨", .school: "🏫", .university: "🎓", .bank: "🏦", .atm: "🏧", .postOffice: "📮",
+        .police: "🚓", .fireStation: "🚒", .laundry: "🧺", .carRental: "🚗", .marina: "⛵️",
+    ]
 }

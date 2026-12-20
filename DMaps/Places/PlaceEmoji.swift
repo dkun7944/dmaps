@@ -148,7 +148,7 @@ extension Place {
 
     /// Name words, checked in order (more specific first). Spaces around words avoid matches inside
     /// other words ("bar" in "barber").
-    private static let nameWords: [(String, String)] = [
+    static let nameWords: [(String, String)] = [
         (" omakase", "🍣"), ("sushi", "🍣"), ("ramen", "🍜"), (" pho ", "🍜"), (" pho", "🍜"), ("udon", "🍜"),
         ("soba", "🍜"), ("noodle", "🍜"), ("izakaya", "🏮"), ("yakitori", "🍢"), ("tempura", "🍤"),
         ("dumpling", "🥟"), ("dim sum", "🥟"), (" bao", "🥟"), ("pierogi", "🥟"), ("momo", "🥟"), ("empanada", "🥟"),
