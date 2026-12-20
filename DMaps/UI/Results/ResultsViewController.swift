@@ -122,47 +122,61 @@ extension String {
 
 // MARK: - Row
 
-/// Name on top (body), then rating · price · category, then open status · walking time, with the
-/// first photo as a rounded thumbnail on the right.
+/// Name on top (body), then rating · price · category, then open status · walking time; under that,
+/// a strip of the place's photos that scrolls sideways. Used for search results, saved lists and the
+/// saved places that match while typing.
 final class PlaceCell: UITableViewCell {
     static let id = "PlaceCell"
     private let name = UILabel.make(Theme.Font.body, Theme.Color.textPrimary)
     private let meta = UILabel.make(Theme.Font.secondary, Theme.Color.textSecondary)
     private let status = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary)
-    private let thumb = UIImageView()
+    private let strip = UIScrollView()
+    private let photos = UIStackView()
+    private var stripHeight: NSLayoutConstraint!
     private let separator = UIView()
-    private var photoTask: Task<Void, Never>?
+    private var photoTasks: [Task<Void, Never>] = []
+
+    static let photoSize = CGSize(width: 116, height: 88)
+    static let maxPhotos = 6
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         clearListBackground(highlight: Theme.Color.selection)
-
-        thumb.contentMode = .scaleAspectFill
-        thumb.clipsToBounds = true
-        thumb.layer.cornerRadius = Theme.Radius.s
-        thumb.layer.cornerCurve = .continuous
-        thumb.backgroundColor = Theme.Color.surface
         separator.backgroundColor = Theme.Color.separator
 
         let text = UIStackView(arrangedSubviews: [name, meta, status])
         text.axis = .vertical
         text.spacing = Theme.Space.xxs
         text.setCustomSpacing(Theme.Space.xs, after: name)
-        for v in [text, thumb, separator] {
+
+        strip.showsHorizontalScrollIndicator = false
+        strip.alwaysBounceHorizontal = true
+        strip.clipsToBounds = false
+        photos.axis = .horizontal
+        photos.spacing = Theme.Space.xs
+        photos.translatesAutoresizingMaskIntoConstraints = false
+        strip.addSubview(photos)
+
+        let stack = UIStackView(arrangedSubviews: [text, strip])
+        stack.axis = .vertical
+        stack.spacing = Theme.Space.s
+        for v in [stack, separator] {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
+        contentView.clipsToBounds = true
+        stripHeight = strip.heightAnchor.constraint(equalToConstant: Self.photoSize.height)
         NSLayoutConstraint.activate([
-            text.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Theme.Space.gutter),
-            text.trailingAnchor.constraint(equalTo: thumb.leadingAnchor, constant: -Theme.Space.m),
-            text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Theme.Space.m + 2),
-            text.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -Theme.Space.m - 2),
-            thumb.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Theme.Space.gutter),
-            thumb.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            thumb.widthAnchor.constraint(equalToConstant: 60),
-            thumb.heightAnchor.constraint(equalToConstant: 60),
-            thumb.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: Theme.Space.m),
-            thumb.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -Theme.Space.m),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Theme.Space.gutter),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Theme.Space.gutter),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Theme.Space.m + 2),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -Theme.Space.m - 2),
+            stripHeight,
+            photos.leadingAnchor.constraint(equalTo: strip.contentLayoutGuide.leadingAnchor),
+            photos.trailingAnchor.constraint(equalTo: strip.contentLayoutGuide.trailingAnchor),
+            photos.topAnchor.constraint(equalTo: strip.contentLayoutGuide.topAnchor),
+            photos.bottomAnchor.constraint(equalTo: strip.contentLayoutGuide.bottomAnchor),
+            photos.heightAnchor.constraint(equalTo: strip.frameLayoutGuide.heightAnchor),
             separator.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Theme.Space.gutter),
             separator.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             separator.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
@@ -177,14 +191,28 @@ final class PlaceCell: UITableViewCell {
         meta.attributedText = Self.metaLine(p)
         status.attributedText = Self.statusLine(p, walk: walk)
         separator.isHidden = last
-        thumb.image = nil
-        photoTask?.cancel()
-        if let photo = p.photos.first {
-            photoTask = Task { [weak self] in
-                let img = await PhotoCache.shared.image(photo, width: 60)
+        photoTasks.forEach { $0.cancel() }
+        photoTasks = []
+        photos.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        strip.contentOffset = .zero
+        let list = Array(p.photos.prefix(Self.maxPhotos))
+        strip.isHidden = list.isEmpty
+        stripHeight.constant = list.isEmpty ? 0 : Self.photoSize.height
+        for photo in list {
+            let v = UIImageView()
+            v.contentMode = .scaleAspectFill
+            v.clipsToBounds = true
+            v.layer.cornerRadius = Theme.Radius.s
+            v.layer.cornerCurve = .continuous
+            v.backgroundColor = Theme.Color.surface
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalToConstant: Self.photoSize.width).isActive = true
+            photos.addArrangedSubview(v)
+            photoTasks.append(Task { [weak v] in
+                let img = await PhotoCache.shared.image(photo, width: Self.photoSize.width)
                 guard !Task.isCancelled else { return }
-                self?.thumb.image = img
-            }
+                v?.image = img
+            })
         }
     }
 

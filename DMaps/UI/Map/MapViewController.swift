@@ -115,8 +115,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         hideSearchAreaButton()
         searchTask?.cancel()
         let sheet = showSheet()
-        sheet.results.show(.loading(q))
-        sheet.showResults()
+        sheet.home.showSearch(.loading(q))
+        sheet.showHome()
         let region = map.region
         searchTask = Task { [weak self] in
             do {
@@ -124,10 +124,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 guard !Task.isCancelled, let self else { return }
                 self.results = places
                 self.reloadPins()
-                sheet.results.show(.places(title: q, places))
+                sheet.home.showSearch(.places(q, places))
             } catch {
                 guard !Task.isCancelled else { return }
-                sheet.results.show(.failed(error.localizedDescription))
+                sheet.home.showSearch(.failed(error.localizedDescription))
             }
         }
     }

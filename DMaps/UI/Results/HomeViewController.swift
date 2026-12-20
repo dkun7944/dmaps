@@ -40,8 +40,20 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         var detail: String? = nil
         var symbol: String? = nil
         var emoji: String? = nil
+        /// A place: drawn as the full place row (as in results), not a plain line.
+        var place: Place? = nil
         var action: () -> Void
     }
+
+    /// A search's results, shown here under the search bar (which keeps the query).
+    enum SearchState {
+        case loading(String)
+        case places(String, [Place])
+        case failed(String)
+    }
+    private(set) var searchState: SearchState?
+    var hasSearch: Bool { searchState != nil }
+    private let spinner = UIActivityIndicatorView(style: .medium)
     private var sections: [(String?, [Row])] = []
 
     override func viewDidLoad() {
@@ -100,6 +112,18 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         table.sectionHeaderTopPadding = 0
         table.accessibilityIdentifier = SheetController.scrollID
         table.register(UITableViewCell.self, forCellReuseIdentifier: "row")
+        table.register(PlaceCell.self, forCellReuseIdentifier: PlaceCell.id)
+        spinner.hidesWhenStopped = true
+        table.backgroundView = {
+            let v = UIView()
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            v.addSubview(spinner)
+            NSLayoutConstraint.activate([
+                spinner.centerXAnchor.constraint(equalTo: v.centerXAnchor),
+                spinner.topAnchor.constraint(equalTo: v.topAnchor, constant: Theme.Space.xl),
+            ])
+            return v
+        }()
         table.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(table)
 
@@ -161,8 +185,18 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
-        setCancelShown(false)
+        // With results up, the X stays: it clears the search.
+        setCancelShown(hasSearch)
         rebuild()
+    }
+
+    func showSearch(_ s: SearchState) {
+        searchState = s
+        if case .loading(let q) = s { field.text = q }
+        guard isViewLoaded else { return }
+        if !field.isFirstResponder { setCancelShown(true) }
+        rebuild()
+        table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: false)
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -172,9 +206,14 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         return true
     }
 
+    /// The X: clears what's typed and any results, and the sheet drops back to the bar.
     private func cancelTyping() {
         field.text = nil
+        searchState = nil
         field.resignFirstResponder()
+        setCancelShown(false)
+        rebuild()
+        sheet?.onReturnHome?()
         sheet?.setDetent(.peek)
     }
 
@@ -191,8 +230,9 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
+    /// The search key (or a suggestion): search right away, keep the query in the bar, drop the keyboard.
     private func search(_ q: String) {
-        field.text = nil
+        field.text = q
         field.resignFirstResponder()
         sheet?.mapController?.search(q)
     }
@@ -202,12 +242,31 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     private func rebuild() {
         guard isViewLoaded else { return }
         let typed = (field.text ?? "").trimmingCharacters(in: .whitespaces)
-        sections = typed.isEmpty ? homeSections() : typingSections(typed)
+        spinner.stopAnimating()
+        if field.isFirstResponder || searchState == nil {
+            sections = typed.isEmpty ? homeSections() : typingSections(typed)
+        } else {
+            sections = resultSections()
+        }
         table.reloadData()
     }
 
     /// Nothing typed: an empty sheet. (Saved places are one tap away with the star on the map.)
     private func homeSections() -> [(String?, [Row])] { [] }
+
+    private func resultSections() -> [(String?, [Row])] {
+        switch searchState {
+        case .loading?:
+            spinner.startAnimating()
+            return []
+        case .places(_, let list)?:
+            return [(nil, list.map { p in Row(title: p.name, place: p) { [weak self] in self?.sheet?.mapController?.open(p) } })]
+        case .failed(let err)?:
+            return [(nil, [Row(title: err, symbol: "exclamationmark.triangle") {}])]
+        case nil:
+            return []
+        }
+    }
 
     private func typingSections(_ typed: String) -> [(String?, [Row])] {
         let t = typed.lowercased()
@@ -219,7 +278,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
             })
         }
         let places = Favorites.shared.places.filter { $0.name.lowercased().contains(t) }.prefix(8).map { p in
-            Row(title: p.name, detail: p.shortAddress ?? p.category, emoji: p.emoji) { [weak self] in
+            Row(title: p.name, place: p) { [weak self] in
                 self?.field.resignFirstResponder()
                 self?.sheet?.mapController?.open(p)
             }
@@ -255,6 +314,12 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let row = sections[indexPath.section].1[indexPath.row]
+        if let p = row.place {
+            let cell = tableView.dequeueReusableCell(withIdentifier: PlaceCell.id, for: indexPath) as! PlaceCell
+            let rows = sections[indexPath.section].1
+            cell.configure(p, walk: sheet?.mapController?.walkText(to: p), last: indexPath.row == rows.count - 1)
+            return cell
+        }
         let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
         var c = UIListContentConfiguration.valueCell()
         c.text = row.title

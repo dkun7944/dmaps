@@ -70,7 +70,13 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         move(to: .peek, velocity: 0)
     }
 
-    /// The results list, on top of home (replacing any place on top of it).
+    /// Search results show on home, under the search bar: back to it, at half height so the pins show.
+    func showHome() {
+        if nav.topViewController !== home { nav.popToRootViewController(animated: true) }
+        if detent != .medium { setDetent(.medium) }
+    }
+
+    /// A saved list, on top of home (replacing any place on top of it).
     func showResults() {
         if nav.viewControllers.contains(results) {
             nav.popToViewController(results, animated: true)
@@ -118,7 +124,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
 
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
         if viewController === results || viewController === home { map?.placeClosed() }
-        if viewController === home { onReturnHome?() }
+        if viewController === home, !home.hasSearch { onReturnHome?() }
     }
 
     // MARK: Stops
