@@ -30,11 +30,17 @@ struct MapEffectsView: View {
         MapHost(map: map)
             // Hue rotation alone can't color grays and whites, so a faint yellow multiply carries the
             // tint; on the light map a few degrees of rotation pull its own colors the same way. (On the
-            // dark map rotation turns the navy teal rather than warm, so it's multiply only.)
+            // dark map rotation turns the navy teal rather than warm, so not there.)
             .hueRotation(.degrees(tint.warm && !dark ? -3 : 0))
             .colorMultiply(!tint.warm ? .white
-                           : dark ? Color(red: 1, green: 0.97, blue: 0.86)
+                           : dark ? Color(red: 1, green: 0.93, blue: 0.64)
                            : Color(red: 1, green: 0.985, blue: 0.92))
+            // A dark map can't be multiplied toward yellow (taking blue out of navy leaves olive), so
+            // golden light is screened on top as well.
+            .overlay(Color(red: 1, green: 0.78, blue: 0.25)
+                .opacity(tint.warm && dark ? 0.06 : 0)
+                .blendMode(.screen)
+                .allowsHitTesting(false))
             .ignoresSafeArea()
     }
 }
