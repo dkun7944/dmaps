@@ -57,6 +57,9 @@ enum DebugScreens {
                 map.showSaved(list: arg == "coffee" ? nil : arg)
             case "home":
                 map.debugExpandHome(typing: parts.count > 1 ? arg : nil)
+            case "focus":
+                // The collapsed bar, then 2s later the field takes focus: for recording the slide.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { map.debugFocusSearch() }
             default: break
             }
         }

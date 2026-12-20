@@ -183,6 +183,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     }
 
     #if DEBUG
+    func debugFocusSearch() {
+        showSheet().home.field.becomeFirstResponder()
+    }
+
     func debugExpandHome(typing: String?) {
         let s = showSheet()
         s.setDetent(.large)

@@ -68,6 +68,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         field.delegate = self
         field.addAction(UIAction { [weak self] _ in self?.rebuild() }, for: .editingChanged)
         field.translatesAutoresizingMaskIntoConstraints = false
+        field.centered = true
         fieldBox.addSubview(field)
 
         var c = UIButton.Configuration.plain()
@@ -154,11 +155,15 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         sheet?.setDetent(.peek)
     }
 
+    /// Focus: Cancel comes in and the glass and placeholder slide from the middle to the left, together.
     private func setCancelShown(_ shown: Bool) {
         fieldTrailing.constant = shown ? -(cancel.intrinsicContentSize.width) : -Self.collapsedPad
-        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+        field.centered = !shown && (field.text ?? "").isEmpty
+        UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.cancel.alpha = shown ? 1 : 0
             self.view.layoutIfNeeded()
+            self.field.layoutIfNeeded()
         }
     }
 
