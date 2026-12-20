@@ -28,7 +28,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 #if DEBUG
 /// `DMAPS_SCREEN` opens a screen at launch for screenshots (see scripts/shots.sh):
-/// `map`, `results:<query>`, `place:<query>` (first result), `saved`, `photos:<query>`.
+/// `map`, `home`, `home:<typed>`, `results:<query>`, `place:<query>` (first result), `saved`, `saved:<list>`,
+/// `photos:<query>`.
 enum DebugScreens {
     static func run(_ screen: String?, map: MapViewController) {
         guard let screen, screen != "map" else { return }
@@ -53,16 +54,13 @@ enum DebugScreens {
                     }
                 }
             case "saved":
-                map.perform(Selector(("debugShowFavorites")))
+                map.showSaved(list: arg == "coffee" ? nil : arg)
+            case "home":
+                map.debugExpandHome(typing: parts.count > 1 ? arg : nil)
             default: break
             }
         }
     }
 }
 
-extension MapViewController {
-    @objc func debugShowFavorites() {
-        topBarView?.debugTap("Saved")
-    }
-}
 #endif

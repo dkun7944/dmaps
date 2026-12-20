@@ -11,8 +11,10 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     enum Detent: CaseIterable { case peek, medium, large }
 
     let nav: UINavigationController
-    let results: ResultsViewController
-    var onClose: (() -> Void)?
+    let home = HomeViewController()
+    let results = ResultsViewController()
+    /// Back on the home screen (closed, or swiped back): the map drops the search.
+    var onReturnHome: (() -> Void)?
     private weak var map: MapViewController?
     private let container = SheetView()
     private var topConstraint: NSLayoutConstraint!
@@ -20,13 +22,13 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
 
     /// Distance from the screen's sides and bottom (the same gap as iOS's own floating sheets).
     static let inset: CGFloat = 8
-    static let peekHeight: CGFloat = 150
+    static var peekHeight: CGFloat { HomeViewController.collapsedHeight }
 
     init(map: MapViewController) {
         self.map = map
-        results = ResultsViewController()
-        nav = UINavigationController(rootViewController: results)
+        nav = UINavigationController(rootViewController: home)
         super.init()
+        home.sheet = self
         results.sheet = self
         nav.setNavigationBarHidden(true, animated: false)
         nav.delegate = self
@@ -58,7 +60,17 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             topConstraint,
         ])
         map.view.layoutIfNeeded()
-        move(to: .medium, velocity: 0)
+        move(to: .peek, velocity: 0)
+    }
+
+    /// The results list, on top of home (replacing any place on top of it).
+    func showResults() {
+        if nav.viewControllers.contains(results) {
+            nav.popToViewController(results, animated: true)
+        } else {
+            nav.setViewControllers([home, results], animated: nav.topViewController === home)
+        }
+        if detent == .peek { setDetent(.medium) }
     }
 
     func setDetent(_ d: Detent) { move(to: d, velocity: 0) }
@@ -78,9 +90,10 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         } completion: { _ in done() }
     }
 
+    /// Back to the search bar: home screen, collapsed.
     func close() {
-        dismiss(animated: true)
-        onClose?()
+        nav.popToRootViewController(animated: true)
+        move(to: .peek, velocity: 0)
     }
 
     func openPlace(_ place: Place) {
@@ -97,7 +110,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     }
 
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
-        if viewController === results { map?.placeClosed() }
+        if viewController === results || viewController === home { map?.placeClosed() }
+        if viewController === home { onReturnHome?() }
     }
 
     // MARK: Stops
@@ -106,7 +120,6 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         guard let host = map?.view else { return 0 }
         let h = host.bounds.height
         switch d {
-        // Just under the map's top bar, so search stays reachable.
         case .large: return host.safeAreaInsets.top + Theme.Space.xs
         case .medium: return (h * 0.48).rounded()
         case .peek: return h - Self.inset - Self.peekHeight
@@ -116,7 +129,9 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     private func move(to d: Detent, velocity: CGFloat) {
         guard let host = map?.view else { return }
         detent = d
+        if d != .large { nav.view.endEditing(true) }
         topConstraint.constant = top(for: d)
+        map?.sheetTopChanged(topConstraint.constant, animated: true)
         let distance = abs(container.frame.minY - topConstraint.constant)
         let spring = UISpringTimingParameters(dampingRatio: 0.88,
                                               initialVelocity: CGVector(dx: 0, dy: distance > 1 ? velocity / distance : 0))
@@ -175,13 +190,13 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             if next < large { next = large - (large - next) * 0.3 }
             topConstraint.constant = max(next, large - 24)
             host.layoutIfNeeded()
+            map?.sheetTopChanged(topConstraint.constant, animated: false)
             if let s = scroll { s.contentOffset.y = -s.adjustedContentInset.top }
         case .ended, .cancelled:
             guard movedSheet else { return }
             let v = g.velocity(in: host).y
             if let s = scroll { s.setContentOffset(CGPoint(x: 0, y: -s.adjustedContentInset.top), animated: false) }
             let projected = topConstraint.constant + v * 0.18
-            if projected > top(for: .peek) + 70 { return close() }
             let target = Detent.allCases.min { abs(top(for: $0) - projected) < abs(top(for: $1) - projected) } ?? .medium
             move(to: target, velocity: -v)
         default: break
@@ -244,7 +259,13 @@ final class SheetView: UIView {
         super.layoutSubviews()
         clip.bringSubviewToFront(grabber)
         let bottom = max(Theme.Radius.xl, Chrome.displayCornerRadius - SheetController.inset)
-        let path = Self.path(in: bounds, top: Theme.Radius.xl, bottom: bottom)
+        // Collapsed it's a capsule around the search bar; opening it eases the top into the 26pt corners
+        // over the first 80pt, and fades the grabber in.
+        let open = max(0, min(1, (bounds.height - SheetController.peekHeight) / 80))
+        let capsule = min(bottom, bounds.height / 2)
+        let top = capsule + (Theme.Radius.xl - capsule) * open
+        grabber.alpha = open
+        let path = Self.path(in: bounds, top: top, bottom: bottom)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shape.path = path

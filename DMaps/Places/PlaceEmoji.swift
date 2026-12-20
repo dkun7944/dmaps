@@ -184,3 +184,4 @@ extension Place {
         ("_park", "🌳"), ("_hotel", "🏨"), ("_station", "🚉"), ("_school", "🏫"), ("_clinic", "🩺"),
     ]
 }
+

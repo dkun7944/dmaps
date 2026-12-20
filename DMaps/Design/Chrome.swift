@@ -43,10 +43,16 @@ final class ChromeCapsule: UIView {
     private let effectView = Chrome.blur()
     /// Brightens the capsule while pressed.
     private let highlight = UIView()
-    private lazy var stackLeading = stack.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor)
-    private lazy var stackTrailing = stack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor)
+    /// Buttons stacked top to bottom (the map's control pill) instead of side by side.
+    let vertical: Bool
+    // The two ends of the stack along its axis: they get a little padding once there are several buttons.
+    private lazy var stackLeading = vertical ? stack.topAnchor.constraint(equalTo: effectView.contentView.topAnchor)
+        : stack.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor)
+    private lazy var stackTrailing = vertical ? stack.bottomAnchor.constraint(equalTo: effectView.contentView.bottomAnchor)
+        : stack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor)
 
-    init() {
+    init(vertical: Bool = false) {
+        self.vertical = vertical
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         accessibilityIdentifier = bottomActionID
@@ -55,7 +61,7 @@ final class ChromeCapsule: UIView {
         effectView.layer.cornerCurve = .continuous
         effectView.layer.borderWidth = 1 / UIScreen.main.scale
         addSubview(effectView)
-        stack.axis = .horizontal
+        stack.axis = vertical ? .vertical : .horizontal
         stack.alignment = .center
         stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -72,6 +78,13 @@ final class ChromeCapsule: UIView {
             effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
             stackLeading,
             stackTrailing,
+        ])
+        NSLayoutConstraint.activate(vertical ? [
+            stack.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor),
+            widthAnchor.constraint(equalToConstant: Theme.Size.control),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.Size.control),
+        ] : [
             stack.topAnchor.constraint(equalTo: effectView.contentView.topAnchor),
             stack.bottomAnchor.constraint(equalTo: effectView.contentView.bottomAnchor),
             heightAnchor.constraint(equalToConstant: Theme.Size.control),
@@ -89,7 +102,7 @@ final class ChromeCapsule: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        effectView.layer.cornerRadius = bounds.height / 2
+        effectView.layer.cornerRadius = min(bounds.width, bounds.height) / 2
     }
 
     @discardableResult

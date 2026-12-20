@@ -1,0 +1,272 @@
+import UIKit
+
+/// The sheet's first screen, like Apple Maps: collapsed it's just the search bar at the bottom of the
+/// screen; pulled up it shows saved lists, recent searches and everyday searches. While typing, it
+/// lists matching saved places and searches.
+final class HomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
+    weak var sheet: SheetController?
+
+    /// Space above and below the search bar; with the bar's height it sets the collapsed sheet's height.
+    static let pad: CGFloat = 14
+    static let fieldHeight: CGFloat = 48
+    static var collapsedHeight: CGFloat { pad * 2 + fieldHeight }
+
+    let field = SearchField()
+    private let fieldBox = UIView()
+    private let cancel = UIButton(configuration: .plain())
+    private lazy var fieldTrailing = fieldBox.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Self.pad)
+    private let table = UITableView(frame: .zero, style: .grouped)
+
+    private static let quick: [(String, String)] = [
+        ("Coffee", "cup.and.saucer"), ("Food", "fork.knife"), ("Bars", "wineglass"),
+        ("Bakery", "birthday.cake"), ("Hardware store", "hammer"), ("Pharmacy", "cross.case"),
+    ]
+
+    private struct Row {
+        var title: String
+        var detail: String? = nil
+        var symbol: String? = nil
+        var emoji: String? = nil
+        var action: () -> Void
+    }
+    private var sections: [(String?, [Row])] = []
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        // Search bar: a soft filled capsule, as in Apple Maps.
+        fieldBox.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.1) : UIColor(white: 0, alpha: 0.06) }
+        fieldBox.layer.cornerRadius = Self.fieldHeight / 2
+        fieldBox.layer.cornerCurve = .continuous
+        fieldBox.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(fieldBox)
+
+        field.font = Theme.Font.body
+        field.textColor = Theme.Color.textPrimary
+        field.attributedPlaceholder = NSAttributedString(string: "Search Maps", attributes: [
+            .font: Theme.Font.body, .foregroundColor: Theme.Color.textTertiary,
+        ])
+        let glass = UIImageView(image: Theme.symbol("magnifyingglass", size: 17, weight: .medium))
+        glass.tintColor = Theme.Color.textSecondary
+        glass.contentMode = .center
+        glass.frame = CGRect(x: 0, y: 0, width: 36, height: Self.fieldHeight)
+        field.leftView = glass
+        field.leftViewMode = .always
+        field.clearButtonMode = .whileEditing
+        field.returnKeyType = .search
+        field.autocorrectionType = .no
+        field.delegate = self
+        field.addAction(UIAction { [weak self] _ in self?.rebuild() }, for: .editingChanged)
+        field.translatesAutoresizingMaskIntoConstraints = false
+        fieldBox.addSubview(field)
+
+        var c = UIButton.Configuration.plain()
+        c.title = "Cancel"
+        c.baseForegroundColor = Theme.Color.accent
+        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: Self.pad)
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = Theme.Font.body; return a }
+        cancel.configuration = c
+        cancel.alpha = 0
+        cancel.addAction(UIAction { [weak self] _ in self?.cancelTyping() }, for: .touchUpInside)
+        cancel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(cancel)
+
+        table.dataSource = self
+        table.delegate = self
+        table.backgroundColor = .clear
+        table.separatorStyle = .none
+        table.keyboardDismissMode = .onDrag
+        table.sectionHeaderTopPadding = 0
+        table.accessibilityIdentifier = SheetController.scrollID
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "row")
+        table.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(table)
+
+        NSLayoutConstraint.activate([
+            fieldBox.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.pad),
+            fieldBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.pad),
+            fieldTrailing,
+            fieldBox.heightAnchor.constraint(equalToConstant: Self.fieldHeight),
+            field.leadingAnchor.constraint(equalTo: fieldBox.leadingAnchor, constant: 6),
+            field.trailingAnchor.constraint(equalTo: fieldBox.trailingAnchor, constant: -10),
+            field.topAnchor.constraint(equalTo: fieldBox.topAnchor),
+            field.bottomAnchor.constraint(equalTo: fieldBox.bottomAnchor),
+            cancel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            cancel.centerYAnchor.constraint(equalTo: fieldBox.centerYAnchor),
+            table.topAnchor.constraint(equalTo: fieldBox.bottomAnchor, constant: Theme.Space.s),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            table.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+
+        NotificationCenter.default.addObserver(forName: Favorites.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rebuild() }
+        }
+        rebuild()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        rebuild()   // recents may have changed
+    }
+
+    // MARK: Typing
+
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        sheet?.setDetent(.large)
+        setCancelShown(true)
+        rebuild()
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        setCancelShown(false)
+        rebuild()
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        let q = (textField.text ?? "").trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return false }
+        search(q)
+        return true
+    }
+
+    private func cancelTyping() {
+        field.text = nil
+        field.resignFirstResponder()
+        sheet?.setDetent(.peek)
+    }
+
+    private func setCancelShown(_ shown: Bool) {
+        fieldTrailing.constant = shown ? -(cancel.intrinsicContentSize.width) : -Self.pad
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+            self.cancel.alpha = shown ? 1 : 0
+            self.view.layoutIfNeeded()
+        }
+    }
+
+    private func search(_ q: String) {
+        field.text = nil
+        field.resignFirstResponder()
+        sheet?.mapController?.search(q)
+    }
+
+    // MARK: Rows
+
+    private func rebuild() {
+        guard isViewLoaded else { return }
+        let typed = (field.text ?? "").trimmingCharacters(in: .whitespaces)
+        sections = typed.isEmpty ? homeSections() : typingSections(typed)
+        table.reloadData()
+    }
+
+    private func homeSections() -> [(String?, [Row])] {
+        // One level of saved: everything under Saved.
+        let savedRows = [Row(title: "Saved", detail: "\(Favorites.shared.places.count)", symbol: "star") { [weak self] in
+            self?.sheet?.mapController?.showSaved(list: nil)
+        }]
+        let recents = Recents.all.prefix(5).map { q in
+            Row(title: q, symbol: "clock.arrow.circlepath") { [weak self] in self?.search(q) }
+        }
+        let quick = Self.quick.map { q, symbol in
+            Row(title: q, symbol: symbol) { [weak self] in self?.search(q) }
+        }
+        return [(nil, savedRows), ("Recents", Array(recents)), ("Search nearby", quick)].filter { !$0.1.isEmpty }
+    }
+
+    private func typingSections(_ typed: String) -> [(String?, [Row])] {
+        let t = typed.lowercased()
+        var searches = [Row(title: "Search “\(typed)”", symbol: "magnifyingglass") { [weak self] in self?.search(typed) }]
+        var seen: Set<String> = [t]
+        for q in Recents.all + Self.quick.map(\.0) where q.lowercased().hasPrefix(t) && seen.insert(q.lowercased()).inserted {
+            searches.append(Row(title: q, symbol: Recents.all.contains(q) ? "clock.arrow.circlepath" : "magnifyingglass") { [weak self] in
+                self?.search(q)
+            })
+        }
+        let places = Favorites.shared.places.filter { $0.name.lowercased().contains(t) }.prefix(8).map { p in
+            Row(title: p.name, detail: p.shortAddress ?? p.category, emoji: p.emoji) { [weak self] in
+                self?.field.resignFirstResponder()
+                self?.sheet?.mapController?.open(p)
+            }
+        }
+        return [(nil, Array(searches.prefix(4))), ("Saved", Array(places))].filter { !$0.1.isEmpty }
+    }
+
+    // MARK: Table
+
+    func numberOfSections(in tableView: UITableView) -> Int { sections.count }
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { sections[section].1.count }
+
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        guard let title = sections[section].0 else { return UIView() }
+        let label = UILabel.make(Theme.Font.secondaryStrong, Theme.Color.textSecondary)
+        label.text = title
+        let v = UIView()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: Theme.Space.l + 2),
+            label.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -6),
+        ])
+        return v
+    }
+
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        sections[section].0 == nil ? 4 : 38
+    }
+
+    func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat { 6 }
+    func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? { UIView() }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let row = sections[indexPath.section].1[indexPath.row]
+        let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
+        var c = UIListContentConfiguration.valueCell()
+        c.text = row.title
+        c.textProperties.font = Theme.Font.body
+        c.textProperties.color = Theme.Color.textPrimary
+        c.textProperties.numberOfLines = 1
+        c.secondaryText = row.detail
+        c.secondaryTextProperties.font = Theme.Font.secondary
+        c.secondaryTextProperties.color = Theme.Color.textTertiary
+        if let e = row.emoji {
+            c.image = Self.image(emoji: e)
+        } else if let s = row.symbol {
+            c.image = Theme.symbol(s, size: 15, weight: .medium)
+            c.imageProperties.tintColor = Theme.Color.textSecondary
+        }
+        c.imageProperties.reservedLayoutSize = CGSize(width: 28, height: 28)
+        c.imageToTextPadding = 12
+        c.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 11, leading: Theme.Space.l + 2, bottom: 11, trailing: Theme.Space.l + 2)
+        cell.contentConfiguration = c
+        cell.backgroundColor = .clear
+        var bg = UIBackgroundConfiguration.clear()
+        bg.backgroundColor = .clear
+        cell.backgroundConfiguration = bg
+        let sel = UIView()
+        sel.backgroundColor = Theme.Color.textPrimary.withAlphaComponent(0.06)
+        cell.selectedBackgroundView = sel
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        Haptics.select()
+        sections[indexPath.section].1[indexPath.row].action()
+    }
+
+    /// An emoji drawn into an image (with the font that also works in the simulator).
+    private static var emojiImages: [String: UIImage] = [:]
+    private static func image(emoji: String) -> UIImage {
+        if let i = emojiImages[emoji] { return i }
+        let font = PlaceAnnotationView.emojiFont.withSize(17)
+        let size = CGSize(width: 24, height: 24)
+        let img = UIGraphicsImageRenderer(size: size).image { _ in
+            let s = NSAttributedString(string: emoji, attributes: [.font: font])
+            let b = s.size()
+            s.draw(at: CGPoint(x: (size.width - b.width) / 2, y: (size.height - b.height) / 2))
+        }
+        emojiImages[emoji] = img
+        return img
+    }
+}

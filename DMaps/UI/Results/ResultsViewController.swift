@@ -6,7 +6,7 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
         case loading(String)
         case places(title: String, [Place])
         case failed(String)
-        case favorites
+        case saved(String?)   // a Google Maps list, or all saved places
     }
 
     weak var sheet: SheetController?
@@ -48,7 +48,7 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
         NotificationCenter.default.addObserver(forName: Favorites.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if case .favorites = self.state { self.show(.favorites) } else { self.table.reloadData() }
+                if case .saved = self.state { self.render() } else { self.table.reloadData() }
             }
         }
         render()
@@ -57,9 +57,6 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
     func show(_ s: State) {
         state = s
         if isViewLoaded { render() }
-        if navigationController?.topViewController !== self, case .loading = s {
-            navigationController?.popToRootViewController(animated: true)
-        }
     }
 
     private func render() {
@@ -78,9 +75,9 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
             bar.title = "Couldn't search"
             places = []
             showMessage(err)
-        case .favorites:
-            bar.title = "Saved"
-            places = Favorites.shared.places
+        case .saved(let list):
+            places = Favorites.shared.places.filter { list == nil || ($0.lists ?? []).contains(list!) }
+            bar.title = "\(list ?? "Saved") · \(places.count)"
             if places.isEmpty { showMessage("Places you save show up here, and as pins on the map.") }
         }
         table.reloadData()

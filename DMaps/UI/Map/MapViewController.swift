@@ -3,19 +3,20 @@ import UIKit
 
 /// The one main screen: Apple's map, Google's places. A search runs inside what's on screen (NYC is
 /// dense, so the usual search covers a few blocks), drops pins, and opens the results sheet.
-final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldDelegate, CLLocationManagerDelegate {
+final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationManagerDelegate {
     let map = MKMapView()
-    private let bar = TopBar()
-    private let searchField = SearchField()
+    /// Top right, as in Apple Maps: map style above, my location below.
+    private let controls = ChromeCapsule(vertical: true)
     private let location = CLLocationManager()
     private let searchAreaButton = ChromeCapsule()
-    private let searchCapsule = ChromeCapsule()
 
     private var query: String?
     private var results: [Place] = []
     private var searchedRegion: MKCoordinateRegion?
     private var searchTask: Task<Void, Never>?
     private var sheet: SheetController?
+    /// The saved list being shown (nil: all saved places).
+    private var savedList: String?
     private var style = MapStyle.muted
 
     enum MapStyle: String, CaseIterable {
@@ -24,7 +25,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
     }
 
     private static let screenshotRun = ProcessInfo.processInfo.environment["DMAPS_SCREEN"] != nil
-    private static let quick = ["Coffee", "Food", "Restaurants", "Hardware store", "Bars", "Pharmacy"]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -34,7 +34,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
         // Screenshot runs (DMAPS_SCREEN) never ask for location, so no prompt covers the screen.
         map.showsUserLocation = !Self.screenshotRun
         map.showsCompass = false
-        map.pointOfInterestFilter = .includingAll
+        updatePOIFilter()
         // Apple's own places are tappable: they open the matching Google place (see openFeature).
         map.selectableMapFeatures = [.pointsOfInterest]
         map.register(PlaceAnnotationView.self, forAnnotationViewWithReuseIdentifier: PlaceAnnotationView.id)
@@ -46,13 +46,13 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
             : (location.location?.coordinate ?? DemoPlaces.center)
         map.setRegion(MKCoordinateRegion(center: start, latitudinalMeters: 700, longitudinalMeters: 700), animated: false)
 
-        // Top bar straight on the map: no blur band, just the frosted controls.
-        additionalSafeAreaInsets.top = Chrome.barInset
-        pinTopBar(bar)
-        setUpSearchField()
-        bar.set(left: [.button("star", "Saved") { [weak self] in self?.showFavorites() }],
-                right: [.menu("square.2.layers.3d", "Map style") { [weak self] in self?.styleMenu() ?? [] },
-                        .button("location", "My location") { [weak self] in self?.centerOnUser() }])
+        controls.addButton(symbol: "map", label: "Map style", menu: { [weak self] in self?.styleMenu() ?? [] })
+        controls.addButton(symbol: "location", label: "My location") { [weak self] in self?.centerOnUser() }
+        view.addSubview(controls)
+        NSLayoutConstraint.activate([
+            controls.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
+            controls.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Theme.Space.m),
+        ])
 
         setUpSearchAreaButton()
 
@@ -67,87 +67,18 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
         reloadPins()
     }
 
-    // MARK: Search field
-
-    private func setUpSearchField() {
-        searchField.placeholder = "Search here"
-        searchField.borderStyle = .none
-        searchField.backgroundColor = .clear
-        searchField.font = Theme.Font.body
-        searchField.textColor = Theme.Color.textPrimary
-        searchField.attributedPlaceholder = NSAttributedString(string: "Search here", attributes: [
-            .font: Theme.Font.body, .foregroundColor: Theme.Color.textTertiary,
-        ])
-        let glass = UIImageView(image: Theme.symbol("magnifyingglass", size: 16, weight: .medium))
-        glass.tintColor = Theme.Color.textPrimary
-        glass.contentMode = .center
-        searchField.leftView = glass
-        searchField.leftViewMode = .always
-        searchField.clearButtonMode = .whileEditing
-        searchField.delegate = self
-        searchField.returnKeyType = .search
-        searchField.autocorrectionType = .no
-        searchField.addAction(UIAction { [weak self] _ in self?.showSuggestions() }, for: .editingChanged)
-        let capsule = searchCapsule
-        let content = capsule.stack.superview!
-        content.addSubview(searchField)
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            searchField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: SearchField.inset),
-            searchField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -SearchField.inset),
-            searchField.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            searchField.heightAnchor.constraint(equalToConstant: 36),
-        ])
-        bar.setCenter(capsule)
-    }
-
-    func textFieldDidBeginEditing(_ textField: UITextField) { showSuggestions() }
-    func textFieldDidEndEditing(_ textField: UITextField) { ChromeMenu.hideSuggestions() }
-
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        let q = (textField.text ?? "").trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return false }
-        search(q)
-        return true
-    }
-
-    func textFieldShouldClear(_ textField: UITextField) -> Bool {
-        if query != nil { clearSearch() }
-        return true
-    }
-
-    /// Recent searches first, then the everyday ones, filtered by what's typed.
-    private func showSuggestions() {
-        guard searchField.isFirstResponder, let window = view.window else { return }
-        let capsule = searchCapsule
-        let typed = (searchField.text ?? "").lowercased()
-        var seen = Set<String>()
-        let recent = Recents.all.map { ($0, "clock.arrow.circlepath") }
-        let quick = Self.quick.map { ($0, "magnifyingglass") }
-        let entries = (recent + quick).filter { item in
-            (typed.isEmpty || item.0.lowercased().hasPrefix(typed)) && seen.insert(item.0.lowercased()).inserted
-        }.prefix(6).map { item in
-            MenuEntry(title: item.0, symbol: item.1) { [weak self] in
-                self?.searchField.text = item.0
-                self?.search(item.0)
-            }
-        }
-        let rect = capsule.convert(capsule.bounds, to: window).insetBy(dx: 0, dy: -4)
-        ChromeMenu.showSuggestions(Array(entries), below: rect, in: window, bottomLimit: nil)
-    }
-
     // MARK: Searching
 
     func search(_ q: String) {
-        searchField.resignFirstResponder()
-        ChromeMenu.hideSuggestions()
         Recents.add(q)
         query = q
+        savedList = nil
         searchedRegion = map.region
         hideSearchAreaButton()
         searchTask?.cancel()
         let sheet = showSheet()
         sheet.results.show(.loading(q))
+        sheet.showResults()
         let region = map.region
         searchTask = Task { [weak self] in
             do {
@@ -168,38 +99,61 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
         query = nil
         results = []
         searchedRegion = nil
-        searchField.text = nil
+        savedList = nil
         hideSearchAreaButton()
         reloadPins()
-        if let sheet { sheet.dismiss(animated: true); self.sheet = nil }
     }
 
     // MARK: Sheet
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if sheet == nil, view.bounds.height > 0 { showSheet() }
+    }
+
+    /// The sheet is always there: collapsed to the search bar when nothing else is showing.
     @discardableResult
     private func showSheet() -> SheetController {
         if let sheet { return sheet }
         let s = SheetController(map: self)
-        s.onClose = { [weak self] in
-            self?.sheet = nil
-            self?.clearSearch()
-        }
+        s.onReturnHome = { [weak self] in self?.clearSearch() }
         sheet = s
         s.show()
         return s
     }
 
-    private func showFavorites() {
+    /// The map buttons step aside once the sheet comes up past them, as in Apple Maps.
+    func sheetTopChanged(_ top: CGFloat, animated: Bool) {
+        let hidden = top < controls.frame.maxY + Theme.Space.s
+        guard (controls.alpha == 0) != hidden else { return }
+        let change = { self.controls.alpha = hidden ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
+        animated ? UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState], animations: change) : change()
+    }
+
+    /// A saved list (or all saved places) in the sheet, and only its pins on the map.
+    func showSaved(list: String?) {
         searchTask?.cancel()
         query = nil
-        searchField.text = nil
         results = []
+        savedList = list
+        hideSearchAreaButton()
         reloadPins()
         let s = showSheet()
-        s.nav.popToRootViewController(animated: false)
-        s.results.show(.favorites)
-        s.setDetent(.medium)
+        s.results.show(.saved(list))
+        s.showResults()
     }
+
+    #if DEBUG
+    func debugExpandHome(typing: String?) {
+        let s = showSheet()
+        s.setDetent(.large)
+        if let typing {
+            s.home.field.becomeFirstResponder()
+            s.home.field.text = typing
+            s.home.field.sendActions(for: .editingChanged)
+        }
+    }
+    #endif
 
     /// From a pin or a row: the place opens in the sheet and its pin is selected.
     func open(_ place: Place) {
@@ -228,7 +182,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
 
     /// Search results when there's a search, otherwise saved places.
     func reloadPins() {
-        let shown = query != nil ? results : Favorites.shared.places
+        updatePOIFilter()
+        let shown = query != nil ? results
+            : Favorites.shared.places.filter { savedList == nil || ($0.lists ?? []).contains(savedList!) }
         let old = map.annotations.compactMap { $0 as? PlaceAnnotation }
         let keep = Set(shown.map(\.id))
         map.removeAnnotations(old.filter { !keep.contains($0.place.id) })
@@ -243,8 +199,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
         guard annotation is PlaceAnnotation else { return nil }
         let v = mapView.dequeueReusableAnnotationView(withIdentifier: PlaceAnnotationView.id, for: annotation)
         if let v = v as? PlaceAnnotationView {
-            // Search results always show. Saved places give way to each other where they crowd.
-            v.displayPriority = query != nil ? .required : .defaultHigh
+            // Where pins (with their names) crowd, the map hides some, results last.
+            v.displayPriority = query != nil ? MKFeatureDisplayPriority(rawValue: 900) : .defaultHigh
             v.showsName = showsNames
         }
         return v
@@ -315,7 +271,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
         view.addSubview(searchAreaButton)
         NSLayoutConstraint.activate([
             searchAreaButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            searchAreaButton.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: Theme.Space.m),
+            searchAreaButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
         ])
     }
 
@@ -348,8 +304,24 @@ final class MapViewController: UIViewController, MKMapViewDelegate, UITextFieldD
         case .standard: map.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .default)
         case .satellite: map.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .flat)
         }
-        map.pointOfInterestFilter = .includingAll
+        map.pointOfInterestFilter = nil
+        updatePOIFilter()
     }
+
+    /// Apple's places mustn't sit on top of ours. Normally its food and drink places are hidden (our
+    /// saved pins cover those) and everything else shows. During a search only landmarks, parks and
+    /// transit stay, so results don't compete with Apple's own businesses.
+    private func updatePOIFilter() {
+        let food: [MKPointOfInterestCategory] = [.restaurant, .cafe, .bakery, .brewery, .winery, .nightlife, .foodMarket, .distillery]
+        let keep: [MKPointOfInterestCategory] = [.publicTransport, .park, .nationalPark, .museum, .landmark, .castle,
+                                                  .fortress, .nationalMonument, .beach, .marina, .stadium, .zoo, .aquarium,
+                                                  .library, .university, .hospital, .airport]
+        let searching = query != nil
+        guard searching != poiSearching || map.pointOfInterestFilter == nil else { return }
+        poiSearching = searching
+        map.pointOfInterestFilter = searching ? MKPointOfInterestFilter(including: keep) : MKPointOfInterestFilter(excluding: food)
+    }
+    private var poiSearching = false
 
     private func centerOnUser() {
         switch location.authorizationStatus {
