@@ -36,6 +36,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     private var lastLabel: [String: (offset: CGPoint, align: NSTextAlignment, color: UIColor, colorKey: String)] = [:]
 
     weak var map: MKMapView?
+    /// Tells when the map draws a frame and which camera that frame shows (see MapFrameSync).
+    let frameSync: MapFrameSync
     /// Called when a place is tapped (nil: empty map).
     var onTap: ((Mark?) -> Void)?
 
@@ -61,6 +63,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     init(map: MKMapView) {
         self.map = map
+        frameSync = MapFrameSync(map: map)
         let device = MTLCreateSystemDefaultDevice()
         super.init(frame: .zero, device: device)
         isOpaque = false
@@ -70,11 +73,19 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         colorPixelFormat = .bgra8Unorm
         framebufferOnly = true
         isUserInteractionEnabled = false
-        // Draw only when asked (the map moved, data changed) unless something is animating.
+        // Glued to the map, frame for frame (see MapFrameSync for the two facts this rests on).
+        // The view never draws on a clock of its own. It is only ever marked as needing display: Core
+        // Animation then calls `draw` once, while committing the main thread's transaction, which is
+        // after the map has drawn its frame in the same pass; and the frame is presented with that
+        // transaction, like the map's. So the two reach the screen together. Each frame is drawn with
+        // the camera the map's frame shows, which on a device is not the one MKMapView reports.
+        // (Drawing straight from MapKit's region callback or from a display link put a second frame
+        // into some transactions, and Core Animation then dropped frames.)
         enableSetNeedsDisplay = true
         isPaused = true
-        (layer as? CAMetalLayer)?.presentsWithTransaction = Self.inTransaction
+        (layer as? CAMetalLayer)?.presentsWithTransaction = true
         delegate = self
+        frameSync.onFrame = { [weak self] in self?.mapDrewFrame() }
         guard let device else { return }
         queue = device.makeCommandQueue()
         atlas = SpriteAtlas(device: device, scale: UIScreen.main.scale)
@@ -151,23 +162,50 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     }
     private func emoji(for p: Place) -> String { emojiOverride[p.id] ?? p.emoji }
 
+    /// Asks for a new frame. It's drawn once, at the end of this pass of the run loop (see `init`).
     func redraw() { setNeedsDisplay() }
 
-    /// How a frame reaches the screen. On (default): with the Core Animation transaction that moves the
-    /// map (in step in the simulator). Off: as soon as it's drawn, like MapKit's own map layer.
-    /// Long-press the star to switch (kept between launches) and compare on the phone.
-    static var inTransaction = UserDefaults.standard.object(forKey: "layerInTransaction") as? Bool ?? true
-    func toggleSyncMode() -> Bool {
-        Self.inTransaction.toggle()
-        UserDefaults.standard.set(Self.inTransaction, forKey: "layerInTransaction")
-        (layer as? CAMetalLayer)?.presentsWithTransaction = Self.inTransaction
-        return Self.inTransaction
+    /// The camera of the last frame drawn, and until when to draw a frame with every frame of the map's
+    /// even if nothing changed.
+    private var drawnCamera: MapFrameSync.Camera?
+    private var inStepUntil: CFTimeInterval = 0
+    private var fingersDown = false
+
+    /// The map started a frame: ours goes with it if the picture changes. While the map is being
+    /// touched or moved, ours goes with every one of the map's frames, changed or not: after a pause
+    /// the system takes a few frames to start showing a layer's new frames, and this spends them on the
+    /// touch landing instead of on the first frames of the movement.
+    private func mapDrewFrame() {
+        let moved = frameSync.reported != drawnCamera
+        if moved { inStepUntil = CACurrentMediaTime() + 0.5 }
+        if moved || fingersDown || CACurrentMediaTime() < inStepUntil { setNeedsDisplay() }
     }
 
-    /// Draw now, in step with the map's own frame (called from MapKit's per-frame region callback).
-    func redrawNow() {
-        guard bounds.width > 0 else { return }
-        draw()
+    /// Fingers went down on the map, or the last one lifted.
+    func touching(_ down: Bool) {
+        fingersDown = down
+        frameSync.fingersDown = down
+        inStepUntil = CACurrentMediaTime() + 0.5
+    }
+
+    /// MapKit says the region changed. The map's own frames drive drawing; this only matters if they
+    /// can't be seen.
+    func regionChanged() {
+        if !frameSync.isLive { setNeedsDisplay() }
+    }
+
+    /// While something fades or grows, this asks for a frame on every display tick. It never draws.
+    private lazy var animationLink: CADisplayLink = {
+        let l = CADisplayLink(target: WeakTarget(self), selector: #selector(WeakTarget.tick))
+        l.isPaused = true
+        l.add(to: .main, forMode: .common)
+        return l
+    }()
+
+    private final class WeakTarget: NSObject {
+        weak var layer: PlaceLayer?
+        init(_ layer: PlaceLayer) { self.layer = layer }
+        @objc func tick() { MainActor.assumeIsolated { layer?.setNeedsDisplay() } }
     }
 
     private func rebuildItems() {
@@ -216,8 +254,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { redraw() }
 
     func draw(in view: MTKView) {
-        guard let map, let atlas, let pipeline, let queue, let drawable = currentDrawable,
-              let pass = currentRenderPassDescriptor else { return }
+        // The camera the map's frame on screen shows (not always the one MKMapView reports).
+        guard let map, let atlas, let pipeline, let queue, let camera = frameSync.frameCamera(),
+              let drawable = currentDrawable, let pass = currentRenderPassDescriptor else { return }
+        drawnCamera = camera
         if itemsDirty { rebuildItems() }
         let now = CACurrentMediaTime()
         let dt = Float(min(max(now - lastFrame, 1.0 / 120), 0.05))
@@ -229,16 +269,19 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Fully faded leaving places are dropped on the next rebuild.
         if items.contains(where: { $0.leaving && (alphas[$0.key] ?? 0) <= 0.01 }) { itemsDirty = true }
 
-        // Projection taken from MapKit itself each frame: where it puts two far-apart screen points on
-        // the map gives the exact scale and offset (the map is flat and north-up, so that's linear).
-        // visibleMapRect alone can be slightly off from what's drawn.
-        let a = MKMapPoint(map.convert(CGPoint(x: 0, y: 0), toCoordinateFrom: self))
-        let b = MKMapPoint(map.convert(CGPoint(x: bounds.width, y: bounds.height), toCoordinateFrom: self))
-        let sx = bounds.width / (b.x - a.x), sy = bounds.height / (b.y - a.y)
+        // Projection from MapKit itself: where it puts two far-apart screen points on the map gives the
+        // exact scale and offset (the map is flat and north-up, so that's linear; visibleMapRect alone
+        // can be slightly off from what's drawn).
+        let origin = convert(CGPoint.zero, to: map)
+        let sx = CGFloat(camera.sx), sy = CGFloat(camera.sy)
+        let a = MKMapPoint(x: camera.x + Double(origin.x) / camera.sx, y: camera.y + Double(origin.y) / camera.sy)
         func project(_ c: CLLocationCoordinate2D) -> CGPoint {
             let p = MKMapPoint(c)
             return CGPoint(x: (p.x - a.x) * sx, y: (p.y - a.y) * sy)
         }
+        #if DEBUG
+        SyncProbe.shared.ourFrame(drawable, x: a.x, y: a.y, scale: Double(sx), depth: frameSync.depth)
+        #endif
 
         atlas.beginFrame()
         var grid = CollisionGrid(cell: 48)
@@ -405,21 +448,15 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: sprites.count)
         }
         enc.endEncoding()
-        if Self.inTransaction {
-            // Commit, wait until scheduled, then present within this transaction.
-            cmd.commit()
-            cmd.waitUntilScheduled()
-            drawable.present()
-        } else {
-            cmd.present(drawable)
-            cmd.commit()
-        }
+        // Presenting with the transaction: commit, wait until it's scheduled, then present.
+        cmd.commit()
+        cmd.waitUntilScheduled()
+        drawable.present()
 
-        // Keep drawing while anything fades or grows; otherwise wait to be asked.
-        if animating != !isPaused {
-            isPaused = !animating
-            enableSetNeedsDisplay = !animating
-        }
+        // Keep asking for frames while anything fades or grows, and until the map's picture has caught
+        // up with its camera; otherwise wait to be asked.
+        if camera != frameSync.reported { animating = true }
+        if animationLink.isPaused == animating { animationLink.isPaused = !animating }
     }
 }
 

@@ -24,3 +24,30 @@ targets:
         INFOPLIST_FILE: DMaps/App/Info.plist
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
+  DMapsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DMapsUITests]
+    dependencies:
+      - target: DMaps
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.codalabs.dmaps.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DMaps
+schemes:
+  DMaps:
+    build:
+      targets:
+        DMaps: all
+    run:
+      config: Debug
+  DMapsUITests:
+    build:
+      targets:
+        DMaps: all
+        DMapsUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - DMapsUITests

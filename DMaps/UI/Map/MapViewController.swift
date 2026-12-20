@@ -23,9 +23,24 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private let savedToggle = ChromeCapsule()
     private var savedButton: UIButton?
     private var savedOn: Bool {
-        get { UserDefaults.standard.object(forKey: "mapShowsSaved") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "mapShowsSaved") }
+        get {
+            #if DEBUG
+            // DMAPS_SAVED=0/1 forces the toggle for test runs, whatever is stored.
+            if let v = ProcessInfo.processInfo.environment["DMAPS_SAVED"], savedOverride == nil { savedOverride = v == "1" }
+            if let o = savedOverride { return o }
+            #endif
+            return UserDefaults.standard.object(forKey: "mapShowsSaved") as? Bool ?? true
+        }
+        set {
+            #if DEBUG
+            if savedOverride != nil { savedOverride = newValue; return }
+            #endif
+            UserDefaults.standard.set(newValue, forKey: "mapShowsSaved")
+        }
     }
+    #if DEBUG
+    private var savedOverride: Bool?
+    #endif
     private let location = CLLocationManager()
     private let searchAreaButton = ChromeCapsule()
 
@@ -71,6 +86,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let tap = UITapGestureRecognizer(target: self, action: #selector(mapTapped(_:)))
         tap.delegate = self
         map.addGestureRecognizer(tap)
+        let touches = TouchWatcher()
+        touches.onChange = { [weak self] down in self?.placeLayer.touching(down) }
+        map.addGestureRecognizer(touches)
         placeLayer.onTap = { [weak self] mark in self?.tapped(mark) }
         applePOIs.onChange = { [weak self] in self?.refreshApplePOIs() }
         applyStyle()
@@ -85,8 +103,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         savedButton = savedToggle.addButton(symbol: "star", label: "Saved places") { [weak self] in self?.toggleSaved() }
         updateSavedButton()
         view.addSubview(savedToggle)
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(syncModePressed(_:)))
-        savedToggle.addGestureRecognizer(press)
         NSLayoutConstraint.activate([
             controls.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
             controls.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Theme.Space.m),
@@ -95,6 +111,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         ])
 
         setUpSearchAreaButton()
+        #if DEBUG
+        SyncProbe.shared.start(map: map, ours: placeLayer.layer as? CAMetalLayer)
+        #endif
 
         location.delegate = self
         if location.authorizationStatus == .notDetermined, !Self.screenshotRun {
@@ -195,12 +214,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     #if DEBUG
     var debugMap: MKMapView { map }
 
-    @objc private func syncModePressed(_ g: UILongPressGestureRecognizer) {
-        guard g.state == .began else { return }
-        Haptics.select()
-        let on = placeLayer.toggleSyncMode()
-        Toast.show(on ? "Pins: in step with Core Animation" : "Pins: shown as soon as drawn", symbol: "timer", in: view)
-    }
     func debugHome() -> HomeViewController { showSheet().home }
     func debugOpenResult(_ i: Int) { if results.indices.contains(i) { open(results[i]) } }
     func debugBack() { sheet?.nav.popViewController(animated: true) }
@@ -337,10 +350,18 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// Every frame of a pan or zoom: the layer follows the map.
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-        placeLayer.redrawNow()
+        #if DEBUG
+        SyncProbe.shared.region()
+        #endif
+        placeLayer.regionChanged()
+    }
+
+    func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+        MapFrameSync.view(for: annotation, in: mapView)
     }
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+        placeLayer.frameSync.settled()
         placeLayer.redraw()
         applePOIs.load(map.region)
         refreshApplePOIs()
