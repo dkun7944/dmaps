@@ -30,11 +30,6 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     private static let closeGap: CGFloat = 8
     private let table = UITableView(frame: .zero, style: .plain)
 
-    private static let quick: [(String, String)] = [
-        ("Coffee", "cup.and.saucer"), ("Food", "fork.knife"), ("Bars", "wineglass"),
-        ("Bakery", "birthday.cake"), ("Hardware store", "hammer"), ("Pharmacy", "cross.case"),
-    ]
-
     private struct Row {
         var title: String
         var detail: String? = nil
@@ -268,22 +263,16 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
+    /// Typing: just the saved places that match, as place rows. (The search key runs the search.)
     private func typingSections(_ typed: String) -> [(String?, [Row])] {
         let t = typed.lowercased()
-        var searches = [Row(title: "Search “\(typed)”", symbol: "magnifyingglass") { [weak self] in self?.search(typed) }]
-        var seen: Set<String> = [t]
-        for q in Recents.all + Self.quick.map(\.0) where q.lowercased().hasPrefix(t) && seen.insert(q.lowercased()).inserted {
-            searches.append(Row(title: q, symbol: Recents.all.contains(q) ? "clock.arrow.circlepath" : "magnifyingglass") { [weak self] in
-                self?.search(q)
-            })
-        }
         let places = Favorites.shared.places.filter { $0.name.lowercased().contains(t) }.prefix(8).map { p in
             Row(title: p.name, place: p) { [weak self] in
                 self?.field.resignFirstResponder()
                 self?.sheet?.mapController?.open(p)
             }
         }
-        return [(nil, Array(searches.prefix(4))), ("Saved", Array(places))].filter { !$0.1.isEmpty }
+        return places.isEmpty ? [] : [(nil, Array(places))]
     }
 
     // MARK: Table
