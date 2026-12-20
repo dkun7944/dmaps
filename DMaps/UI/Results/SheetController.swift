@@ -22,6 +22,11 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
 
     /// Distance from the screen's sides and bottom (the same gap as iOS's own floating sheets).
     static let inset: CGFloat = 8
+    /// Collapsed, the search bar is narrower than the sheet: this far in from each screen edge. It widens
+    /// to full width as the sheet opens.
+    static let collapsedSide: CGFloat = 56
+    private var leading: NSLayoutConstraint!
+    private var trailing: NSLayoutConstraint!
     static var peekHeight: CGFloat { HomeViewController.collapsedHeight }
 
     init(map: MapViewController) {
@@ -53,9 +58,11 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         nav.didMove(toParent: map)
         container.translatesAutoresizingMaskIntoConstraints = false
         topConstraint = container.topAnchor.constraint(equalTo: map.view.topAnchor, constant: map.view.bounds.height)
+        leading = container.leadingAnchor.constraint(equalTo: map.view.leadingAnchor, constant: Self.collapsedSide)
+        trailing = container.trailingAnchor.constraint(equalTo: map.view.trailingAnchor, constant: -Self.collapsedSide)
         NSLayoutConstraint.activate([
-            container.leadingAnchor.constraint(equalTo: map.view.leadingAnchor, constant: Self.inset),
-            container.trailingAnchor.constraint(equalTo: map.view.trailingAnchor, constant: -Self.inset),
+            leading,
+            trailing,
             container.bottomAnchor.constraint(equalTo: map.view.bottomAnchor, constant: -Self.inset),
             topConstraint,
         ])
@@ -131,12 +138,21 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         max(0, min(1, (top(for: .peek) - topConstraint.constant) / 80))
     }
 
+    /// Everything that follows how open the sheet is: its width and the search bar's insets.
+    private func applyOpenness() {
+        let p = openness
+        let side = Self.collapsedSide + (Self.inset - Self.collapsedSide) * p
+        leading.constant = side
+        trailing.constant = -side
+        home.setOpenness(p)
+    }
+
     private func move(to d: Detent, velocity: CGFloat) {
         guard let host = map?.view else { return }
         detent = d
         if d != .large { nav.view.endEditing(true) }
         topConstraint.constant = top(for: d)
-        home.setOpenness(openness)
+        applyOpenness()
         map?.sheetTopChanged(topConstraint.constant, animated: true)
         let distance = abs(container.frame.minY - topConstraint.constant)
         let spring = UISpringTimingParameters(dampingRatio: 0.88,
@@ -195,7 +211,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             // Resist past the top stop.
             if next < large { next = large - (large - next) * 0.3 }
             topConstraint.constant = max(next, large - 24)
-            home.setOpenness(openness)
+            applyOpenness()
             host.layoutIfNeeded()
             map?.sheetTopChanged(topConstraint.constant, animated: false)
             if let s = scroll { s.contentOffset.y = -s.adjustedContentInset.top }

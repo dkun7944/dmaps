@@ -70,7 +70,6 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
         case .places(let title, let list):
             bar.title = list.isEmpty ? title.capitalizedFirst : "\(title.capitalizedFirst) · \(list.count)"
             places = list
-            if list.isEmpty { showMessage("Nothing here. Zoom out or move the map, then search this area.") }
         case .failed(let err):
             bar.title = "Couldn't search"
             places = []

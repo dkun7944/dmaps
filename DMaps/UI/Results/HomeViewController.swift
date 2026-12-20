@@ -206,19 +206,8 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         table.reloadData()
     }
 
-    private func homeSections() -> [(String?, [Row])] {
-        // One level of saved: everything under Saved.
-        let savedRows = [Row(title: "Saved", detail: "\(Favorites.shared.places.count)", symbol: "star") { [weak self] in
-            self?.sheet?.mapController?.showSaved(list: nil)
-        }]
-        let recents = Recents.all.prefix(5).map { q in
-            Row(title: q, symbol: "clock.arrow.circlepath") { [weak self] in self?.search(q) }
-        }
-        let quick = Self.quick.map { q, symbol in
-            Row(title: q, symbol: symbol) { [weak self] in self?.search(q) }
-        }
-        return [(nil, savedRows), ("Recents", Array(recents)), ("Search nearby", quick)].filter { !$0.1.isEmpty }
-    }
+    /// Nothing typed: an empty sheet. (Saved places are one tap away with the star on the map.)
+    private func homeSections() -> [(String?, [Row])] { [] }
 
     private func typingSections(_ typed: String) -> [(String?, [Row])] {
         let t = typed.lowercased()
