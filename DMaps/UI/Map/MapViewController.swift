@@ -32,7 +32,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private var savedButton: UIButton?
     /// Under the star: which kinds of Apple's places show.
     private let kindFilter = ChromeCapsule()
-    private var kindButton: UIButton?
     /// Saved places on the map (rather than Apple's). Asked every frame while the map moves, so it's
     /// read once and kept here; the star writes it back to defaults.
     private var savedOn: Bool {
@@ -121,8 +120,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         savedButton = savedToggle.addButton(symbol: "star", label: "Saved places") { [weak self] in self?.toggleSaved() }
         updateSavedButton()
         view.addSubview(savedToggle)
-        kindButton = kindFilter.addButton(symbol: "line.3.horizontal.decrease", label: "Kinds of places", menu: { [weak self] in self?.kindMenu() ?? [] })
-        updateKindButton()
+        kindFilter.addButton(symbol: "line.3.horizontal.decrease", label: "Kinds of places", menu: { [weak self] in self?.kindMenu() ?? [] })
         view.addSubview(kindFilter)
         NSLayoutConstraint.activate([
             kindFilter.topAnchor.constraint(equalTo: savedToggle.bottomAnchor, constant: Theme.Space.s),
@@ -282,6 +280,13 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let s = showSheet()
         if placeLayer.selectedKey == a.key, s.nav.topViewController is PlaceViewController { return }
         placeLayer.select(.apple(a))
+        // Opened before: it's known which Google place this is, so the page opens whole, at once.
+        if let known = hours.known(a.key) {
+            placeLayer.keepEmoji(a.emoji, for: known.id)
+            s.openPlace(known, title: a.name)
+            keepVisible(a.coordinate)
+            return
+        }
         let stub = Place(id: "apple:" + a.key, name: a.name, latitude: a.coordinate.latitude, longitude: a.coordinate.longitude,
                          photos: [], reviews: [])
         let find = Task { [weak self] () -> Place? in
@@ -363,7 +368,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let off = PlaceKind.hidden
         func set(_ hidden: Set<PlaceKind>) {
             PlaceKind.hidden = hidden
-            updateKindButton()
             refreshApplePOIs()
         }
         let all = MenuEntry(title: off.isEmpty ? "Hide all" : "Show all", symbol: off.isEmpty ? "eye.slash" : "eye", keepsOpen: true) {
@@ -374,15 +378,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 set(off.symmetricDifference([k]))
             }
         })]
-    }
-
-    /// A filled icon while anything is filtered out (never a color).
-    private func updateKindButton() {
-        guard let b = kindButton, var c = b.configuration else { return }
-        c.image = Theme.symbol(PlaceKind.hidden.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill",
-                               size: PlaceKind.hidden.isEmpty ? 16 : 20, weight: .medium)
-        c.baseForegroundColor = Theme.Color.textPrimary
-        b.configuration = c
     }
 
     private func updateSavedButton() {

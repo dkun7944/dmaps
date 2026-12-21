@@ -272,3 +272,60 @@ extension UIImageView {
         }
     }
 }
+
+/// Place details that have been fetched, kept in memory and on disk: a place opened before shows
+/// everything at once (hours, reviews, the full photo list), with no request. Kept two months;
+/// after a few days a place is fetched again when it's opened, behind what's already showing.
+@MainActor
+final class DetailsCache {
+    static let shared = DetailsCache()
+    private struct Entry: Codable { var at: TimeInterval; var place: Place }
+    private var known: [String: Entry] = [:]
+    private static let refreshAfter: TimeInterval = 3 * 86400
+    private static let keepFor: TimeInterval = 60 * 86400
+    private static let most = 1500
+    private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("place-details-1.json")
+    private var saveTask: Task<Void, Never>?
+
+    private init() {
+        let file = Self.file
+        Task { [weak self] in
+            let saved = await Task.detached(priority: .userInitiated) {
+                (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+            }.value
+            guard let self else { return }
+            let now = Date().timeIntervalSince1970
+            for e in saved where now - e.at < Self.keepFor && self.known[e.place.id] == nil { self.known[e.place.id] = e }
+        }
+    }
+
+    /// Read from disk in the background at launch.
+    static func preload() { _ = shared }
+
+    /// The place with its details, if they've been fetched before; otherwise as given.
+    func full(_ p: Place) -> Place {
+        known[p.id].map { p.merged(with: $0.place) } ?? p
+    }
+
+    /// Fetched recently enough that there's nothing to ask for.
+    func isFresh(_ id: String) -> Bool {
+        known[id].map { Date().timeIntervalSince1970 - $0.at < Self.refreshAfter } ?? false
+    }
+
+    func store(_ p: Place) {
+        guard !PlacesAPI.isDemo else { return }
+        known[p.id] = Entry(at: Date().timeIntervalSince1970, place: p)
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled else { return }
+            var all = Array(self.known.values)
+            if all.count > Self.most { all = Array(all.sorted { $0.at > $1.at }.prefix(Self.most)) }
+            let file = Self.file
+            Task.detached(priority: .utility) {
+                if let data = try? JSONEncoder().encode(all) { try? data.write(to: file, options: .atomic) }
+            }
+        }
+    }
+}

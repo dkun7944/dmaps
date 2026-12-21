@@ -97,13 +97,14 @@ final class HoursStore {
     /// One of Apple's places was opened and found on Google: that's the surest match there is, so
     /// it's kept (on disk too) and the map shows its hours from now on.
     func learn(_ p: Place, for appleKey: String) {
-        guard p.periods != nil || p.closedForGood == true || p.openNow != nil else { return }
         pinned[appleKey] = p
         matches = [:]
         scheduleSave()
         onChange?()
     }
     private var pinned: [String: Place] = [:]
+    /// The Google place one of Apple's was found to be, the last time it was opened.
+    func known(_ appleKey: String) -> Place? { pinned[appleKey] }
 
     // MARK: Answering
 

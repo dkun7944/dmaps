@@ -28,7 +28,7 @@ final class PlaceViewController: UIViewController, SheetPage {
     private var tappedName: String?
 
     init(place: Place, sheet: SheetController, finding: Task<Place?, Never>? = nil) {
-        self.place = place
+        self.place = finding == nil ? DetailsCache.shared.full(place) : place
         self.sheet = sheet
         self.finding = finding
         if finding != nil {
@@ -137,7 +137,7 @@ final class PlaceViewController: UIViewController, SheetPage {
             await self.stillness()
             guard self.turn == turn else { return }
             self.finding = nil
-            if let found { self.place = found }
+            if let found { self.place = DetailsCache.shared.full(found) }
             self.lookup = found == nil ? .missing : .none
             self.reveal()
             if found != nil { self.loadDetails() }
@@ -146,15 +146,15 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     /// Makes the page another place's while it isn't showing: a page kept from the place before, or
     /// made ahead of time.
-    func load(_ next: Place, finding: Task<Place?, Never>? = nil) {
+    func load(_ next: Place, finding: Task<Place?, Never>? = nil, title: String? = nil) {
         loadViewIfNeeded()
         turn += 1
         self.finding?.cancel()
         blank = false
-        place = next
+        place = finding == nil ? DetailsCache.shared.full(next) : next
         self.finding = finding
         lookup = finding == nil ? .none : .pending
-        tappedName = finding == nil ? nil : next.name
+        tappedName = finding == nil ? title : next.name
         UIView.performWithoutAnimation {
             // Whatever the last place left half done is finished.
             for v in [name, meta, status, photos, details] + actions.arrangedSubviews {
@@ -171,7 +171,7 @@ final class PlaceViewController: UIViewController, SheetPage {
     /// Turns the page into another place's, where it stands (from one pin to the next). What was
     /// there fades away as a picture while the new place's words and photos fade in under it; what
     /// the two have in common (the bar, and the buttons that haven't moved) simply stays.
-    func show(_ next: Place, finding: Task<Place?, Never>? = nil) {
+    func show(_ next: Place, finding: Task<Place?, Never>? = nil, title: String? = nil) {
         loadViewIfNeeded()
         turn += 1
         self.finding?.cancel()
@@ -186,10 +186,10 @@ final class PlaceViewController: UIViewController, SheetPage {
         scroll.layer.add(fade, forKey: "swap")
         var before: [ObjectIdentifier: CGRect] = [:]
         for b in actions.arrangedSubviews { before[ObjectIdentifier(b)] = b.convert(b.bounds, to: view) }
-        place = next
+        place = finding == nil ? DetailsCache.shared.full(next) : next
         self.finding = finding
         lookup = finding == nil ? .none : .pending
-        tappedName = finding == nil ? nil : next.name
+        tappedName = finding == nil ? title : next.name
         UIView.performWithoutAnimation {
             photos.reset()
             render()
@@ -245,11 +245,14 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     /// Details add what a search leaves out (reviews, hours, phone…).
     private func loadDetails() {
+        // Fetched before, and not long ago: it's all showing already.
+        guard !DetailsCache.shared.isFresh(place.id) else { return }
         let turn = self.turn
         Task { [weak self] in
             guard let self else { return }
             do {
                 let full = try await PlacesAPI.details(self.place)
+                DetailsCache.shared.store(full)
                 guard self.turn == turn else { return }
                 await self.stillness()
                 guard self.turn == turn, full != self.place else { return }

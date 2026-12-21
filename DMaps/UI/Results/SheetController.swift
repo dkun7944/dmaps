@@ -187,15 +187,16 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     }
 
     /// `finding`: the place is only a name so far (one of Apple's); the page fills in when this ends.
-    func openPlace(_ place: Place, finding: Task<Place?, Never>? = nil) {
+    /// `title`: the name to show it under, if not its own (the one on the map).
+    func openPlace(_ place: Place, finding: Task<Place?, Never>? = nil, title: String? = nil) {
         if let page = nav.topViewController as? PlaceViewController {
             // Pin to pin: the page that's open turns into the other place, rather than stacking them.
-            page.show(place, finding: finding)
+            page.show(place, finding: finding, title: title)
             if detent == .peek { setDetent(.medium) }
             return
         }
         let vc = page()
-        vc.load(place, finding: finding)
+        vc.load(place, finding: finding, title: title)
         spare = vc
         if detent == .peek { vc.setOpenness(1, side: 0) } else { vc.setOpenness(shownOpenness, side: shownSide - Self.inset) }
         if detent == .peek {
