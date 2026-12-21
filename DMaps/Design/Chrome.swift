@@ -559,9 +559,13 @@ final class ProgressiveBlurBackdrop: UIView {
     private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .regular))
     private let wash = CAGradientLayer()
     /// Blur at the very top of the screen; it eases down to zero at the backdrop's bottom edge.
-    private let maxRadius: CGFloat = 10
+    private let maxRadius: CGFloat
+    /// How much of the page color is washed over it at the very top (1: solid there).
+    private let washStrength: CGFloat
 
-    init() {
+    init(radius: CGFloat = 10, washed: CGFloat = 1) {
+        maxRadius = radius
+        washStrength = washed
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         translatesAutoresizingMaskIntoConstraints = false
@@ -588,7 +592,7 @@ final class ProgressiveBlurBackdrop: UIView {
         let bg = Theme.Color.background.resolvedColor(with: traitCollection)
         // Progressive fade-out on the same eased curve as the blur: clear at the bottom edge, the solid
         // page color at the top of the screen.
-        wash.colors = Self.rampStops.map { bg.withAlphaComponent($0.strength).cgColor }
+        wash.colors = Self.rampStops.map { bg.withAlphaComponent($0.strength * washStrength).cgColor }
     }
 
     override func layoutSubviews() {

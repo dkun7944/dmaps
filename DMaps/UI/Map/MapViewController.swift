@@ -100,6 +100,16 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         view.insertSubview(placeLayer, aboveSubview: mapHost.view)
         placeLayer.isHidden = Self.nativePOIs
         placeLayer.pinEdges(to: view)
+        // Behind the status bar the map and its pins blur away toward the top, a little, with a
+        // faint wash of the page color, so the clock stays readable over busy ground.
+        let statusBlur = ProgressiveBlurBackdrop(radius: 6, washed: 0.35)
+        view.insertSubview(statusBlur, aboveSubview: placeLayer)
+        NSLayoutConstraint.activate([
+            statusBlur.topAnchor.constraint(equalTo: view.topAnchor),
+            statusBlur.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            statusBlur.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            statusBlur.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.m),
+        ])
         let tap = UITapGestureRecognizer(target: self, action: #selector(mapTapped(_:)))
         tap.delegate = self
         map.addGestureRecognizer(tap)
@@ -234,6 +244,18 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         super.viewDidLayoutSubviews()
         if sheet == nil, view.bounds.height > 0 { showSheet() }
         updateObstacles()
+        hideMapCredits()
+    }
+
+    /// MapKit's logo and "Legal" link, at the bottom left, are hidden: the search bar sits there.
+    /// They are plain subviews of the map, found by their class names (the map's size and its
+    /// rectangles stay exactly as they are, which stretching the map past the screen would change).
+    /// MapKit can show them again when it lays out, so this runs on every layout.
+    private func hideMapCredits() {
+        for v in map.subviews {
+            let name = NSStringFromClass(type(of: v))
+            if name.contains("AppleLogo") || name.contains("Attribution"), !v.isHidden { v.isHidden = true }
+        }
     }
 
     /// The sheet is always there: collapsed to the search bar when nothing else is showing.
