@@ -129,6 +129,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     /// fast (see `rushed` in `draw`).
     private var lastMiddle: MKMapPoint?
     private var lastRush: (zoom: CFTimeInterval, any: CFTimeInterval) = (0, 0)
+    private var lastMoved: CFTimeInterval = 0
+    #if DEBUG
+    private static let namesMode = ProcessInfo.processInfo.environment["DMAPS_NAMES"] ?? ""
+    #endif
     /// The scale (screen points per map point) the last frame was drawn at: a different one now means zooming.
     private var lastScale = 0.0
     private var looks: [String: Look] = [:]
@@ -416,9 +420,11 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // The camera the map's frame on screen shows (not always the one MKMapView reports).
         guard let map, let atlas, let pipeline, let queue, let camera = frameSync.frameCamera(),
               let drawable = currentDrawable, let pass = currentRenderPassDescriptor else { return }
+        let cameraMoved = camera != drawnCamera
         drawnCamera = camera
         if itemsDirty { rebuildItems() }
         let now = CACurrentMediaTime()
+        if cameraMoved { lastMoved = now }
         // Time since the last frame, for fades and springs. The first frame after a rest counts as one
         // tick (the rest isn't animation time), and a stall is capped so nothing jumps.
         let dt = wasAnimating ? Float(min(max(now - lastFrame, 1.0 / 120), 0.05)) : 1.0 / 60
@@ -501,24 +507,37 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             Sprites.label(atlas, text: item.name, color: color, colorKey: colorKey, dark: dark, align: side)
         }
 
-        // Any quick movement, in or out or across, crowds and clears the screen by the frame: while the map rushes, room comes
-        // and goes by the frame, and whatever takes it up is gone again a moment later, which reads
-        // as names flashing. So while it rushes, and for a moment after, nothing new takes room: no
-        // name comes up or changes sides, and (in a zoom or a turn) no dot grows back into a pin.
-        // What's showing holds on for as long as it fits. When the map slows down, the rest comes
-        // in once, for where it has got to.
+        // Names flash when one takes a spot that it loses again a moment later. Moving across the map
+        // or zooming in can't do that: places keep their distance or move apart, so a name that fits
+        // now still fits a moment on, and names come up as soon as there's room, however fast the map
+        // goes. Zooming out and turning bring places together by the frame. So while the map does
+        // either quickly, and for a moment after, nothing new takes room: no name comes up or changes
+        // sides, and no dot grows back into a pin. What's showing holds on for as long as it fits.
+        //
+        // The other way a name loses its spot is a place arriving under it (Apple's places load as
+        // the map moves). While the map moves fast, in any way, such a place waits (`rushed`).
         let middle = CGPoint(x: bounds.midX, y: bounds.midY)
         if sinceLast < 0.1, lastScale > 0 {
             let per = 1 / max(sinceLast, 1.0 / 240)
-            let zoomRate = abs(log(Double(sx) / lastScale)) * per                   // e-folds a second
+            let zoomRate = log(Double(sx) / lastScale) * per                        // e-folds a second; out is negative
             var turn = abs(view.north - lastNorth); if turn > .pi { turn = 2 * .pi - turn }
             let slid = lastMiddle.map { let p = project($0); return Double(hypot(p.x - middle.x, p.y - middle.y)) } ?? 0
-            if zoomRate > 0.45 || turn * per > 0.6 { lastRush.zoom = now; lastRush.any = now }
-            else if slid * per > 650 { lastRush.any = now }
+            if zoomRate < -0.45 || turn * per > 0.6 { lastRush.zoom = now }
+            if abs(zoomRate) > 0.45 || turn * per > 0.6 || slid * per > 650 { lastRush.any = now }
         }
         lastMiddle = view.mapPoint(at: middle)
-        let rushed = now - lastRush.any < 0.3, rushedZoom = now - lastRush.zoom < 0.3
-        if rushed { animating = true }
+        var rushed = now - lastRush.any < 0.3, crowding = now - lastRush.zoom < 0.12
+        #if DEBUG
+        // DMAPS_NAMES, to compare: "old" (names whenever there's room, except in a fast zoom out),
+        // "wait" (none while the map moves fast in any way).
+        if Self.namesMode == "old" { rushed = false; crowding = Double(sx) < lastScale * 0.992 }
+        if Self.namesMode == "wait" { crowding = rushed }
+        #endif
+        // The map has come to rest. Until then a name that's showing may pass under the buttons, as
+        // the map itself does (dropped there, it flashed: out at the button, back in past it). Once
+        // the map rests, one that has stopped under a button finds another spot.
+        let still = now - lastMoved > 0.25
+        if rushed || crowding || (!still && now - lastMoved < 0.4) { animating = true }
         let margin: CGFloat = 80
         let visible = bounds.insetBy(dx: -margin, dy: -margin)
         let chosen = selected?.key
@@ -694,9 +713,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         /// where it is now, which it may hold a little closer to its neighbours than a name arriving.
         /// Text reads toward its place: left-aligned on the right, right-aligned on the left, centered below.
         func placeName(_ i: Int, staying: Bool) {
-            if !staying, rushed { return }
+            if !staying, crowding { return }
             let pt = points[i], iconBox = plans[i].iconBox, size = plans[i].nameSize
-            let wasOn = plans[i].look?.named == true ? plans[i].look?.side : nil
+            var wasOn = plans[i].look?.named == true ? plans[i].look?.side : nil
+            #if DEBUG
+            if Self.namesMode == "old" { wasOn = plans[i].look?.side }
+            #endif
             let spots: [(CGPoint, NSTextAlignment)] = [
                 (CGPoint(x: iconBox.maxX + 1, y: pt.y - size.height / 2), .left),
                 (CGPoint(x: iconBox.minX - 1 - size.width, y: pt.y - size.height / 2), .right),
@@ -706,7 +728,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 // A name starts out wholly on screen (one already showing may slide off the edge with
                 // its place), and none sits under the buttons.
                 if !staying, box.minX < 2 || box.maxX > bounds.width - 2 { continue }
-                if obstacles.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(box) }) { continue }
+                if !staying || still, obstacles.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(box) }) { continue }
                 let gap = staying ? max(1, Self.labelGap - Self.stay) : Self.labelGap + Self.enter
                 let room = box.insetBy(dx: -gap, dy: -gap / 2)
                 guard pins.isFree(room, except: iconBox), held.isFree(room, except: iconBox), names.isFree(room), dots.isFree(box) else { continue }
@@ -746,8 +768,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         }
         for i in order[..<staying] where plans[i].fits && plans[i].name == nil { placeName(i, staying: false) }
         for i in order[staying...] where plans[i].chip != nil {
-            // A dot stays a dot through a quick zoom (it would be a pin for a moment, and a dot again).
-            if rushedZoom, let l = plans[i].look, l.alpha > 0.5, l.mini > 0.5, items[i].key != chosen {
+            // A dot stays a dot through a quick zoom out or turn (it would be a pin for a moment, and a dot again).
+            if crowding, let l = plans[i].look, l.alpha > 0.5, l.mini > 0.5, items[i].key != chosen {
                 let m = chip * Self.miniScale
                 pins.insert(CGRect(x: points[i].x - m / 2, y: points[i].y - m / 2, width: m, height: m))
                 continue
@@ -862,7 +884,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 // drawn (see SpriteAtlas): otherwise it would have to win the spot again as a newcomer.
                 look.side = side; look.offset = at; look.color = color; look.colorKey = colorKey
                 if let l = name(item, side: side, color: color, colorKey: colorKey) {
-                    ease(&look.name, to: 1, rate: 10)
+                    ease(&look.name, to: 1)
                     emit(l, at: CGPoint(x: pt.x + at.x, y: pt.y + at.y), alpha: min(look.name, look.alpha))
                 }
             } else {

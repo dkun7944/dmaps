@@ -51,6 +51,27 @@ final class FlowUITests: XCTestCase {
         app.buttons["Cancel"].firstMatch.tap(); pause(2.0)
     }
 
+    /// Impatient fingers: fast flicks every way, one on top of the other, and fast pinches out and in.
+    /// (The app counts names that flash: "flicker" in the hitch log.)
+    func testAggressive() {
+        launch(["DMAPS_SAVED": "0"])
+        pause(3)
+        let mid = app.otherElements["map middle"].firstMatch
+        func flick(_ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat)) {
+            at(a.0, a.1).press(forDuration: 0.02, thenDragTo: at(b.0, b.1), withVelocity: XCUIGestureVelocity(4000), thenHoldForDuration: 0)
+        }
+        for _ in 0..<2 {
+            flick((0.5, 0.7), (0.5, 0.2)); flick((0.5, 0.7), (0.5, 0.2)); flick((0.7, 0.4), (0.2, 0.5)); flick((0.3, 0.3), (0.6, 0.7))
+            mid.pinch(withScale: 0.45, velocity: -4)
+            flick((0.6, 0.3), (0.3, 0.7)); flick((0.3, 0.6), (0.7, 0.3))
+            mid.pinch(withScale: 2.4, velocity: 6)
+            flick((0.5, 0.3), (0.5, 0.7)); flick((0.2, 0.5), (0.7, 0.4))
+            mid.pinch(withScale: 0.5, velocity: -5); mid.pinch(withScale: 2, velocity: 5)
+            mid.pinch(withScale: 0.4, velocity: -4); flick((0.5, 0.3), (0.5, 0.7)); mid.pinch(withScale: 2.5, velocity: 6)
+            pause(1.5)
+        }
+    }
+
     /// Two fingers turn the map; the compass comes up and a tap on it turns the map back.
     func testTurn() {
         launch(["DMAPS_SAVED": "0"])

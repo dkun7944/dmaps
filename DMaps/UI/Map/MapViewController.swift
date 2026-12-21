@@ -151,6 +151,18 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
         setUpSearchAreaButton()
         #if DEBUG
+        // For UI tests: the middle of the map as something to pinch (a pinch on the whole screen
+        // starts with a finger on the search bar). Touches go through it.
+        let pinchArea = UIView()
+        pinchArea.isUserInteractionEnabled = false
+        pinchArea.isAccessibilityElement = true
+        pinchArea.accessibilityIdentifier = "map middle"
+        pinchArea.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(pinchArea, aboveSubview: placeLayer)
+        NSLayoutConstraint.activate([
+            pinchArea.centerXAnchor.constraint(equalTo: view.centerXAnchor), pinchArea.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.62),
+            pinchArea.topAnchor.constraint(equalTo: view.topAnchor, constant: 150), pinchArea.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.5),
+        ])
         SyncProbe.shared.start(map: map, ours: placeLayer.layer as? CAMetalLayer)
         #endif
 
