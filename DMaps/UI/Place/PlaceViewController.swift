@@ -15,7 +15,7 @@ final class PlaceViewController: UIViewController, SheetPage {
     private let meta = UILabel.make(Theme.Font.secondary, Theme.Color.textSecondary, lines: 0)
     private let status = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary, lines: 0)
     private let actions = UIStackView()
-    private let details = UIStackView()
+    private let details = BleedStack()
 
     /// A place tapped as one of Apple's is only a name and a spot on the map at first. The page opens
     /// at once with that, while `finding` looks for it on Google; then it either fills in, or stays as
@@ -616,7 +616,7 @@ final class PlaceViewController: UIViewController, SheetPage {
     private func section(_ title: String, _ body: UIView) -> UIView {
         let header = UILabel.make(Theme.Font.secondaryStrong, Theme.Color.textTertiary)
         header.text = title.uppercased()
-        let s = UIStackView(arrangedSubviews: [header, body])
+        let s = BleedStack(arrangedSubviews: [header, body])
         s.axis = .vertical
         s.spacing = Theme.Space.s
         return s
@@ -639,94 +639,9 @@ final class PlaceViewController: UIViewController, SheetPage {
                 marked.insert((cal.component(.weekday, from: d) + 5) % 7)
             }
         }
-        let table = UIStackView()
-        table.axis = .vertical
-        table.backgroundColor = Theme.Color.surface
-        table.layer.cornerRadius = Theme.Radius.m
-        table.layer.cornerCurve = .continuous
-        table.clipsToBounds = true
-        // Google lists Monday first; Calendar's weekday is 1 = Sunday.
-        let today = (Calendar.current.component(.weekday, from: Date()) + 5) % 7
-        func fill(_ kind: Int) {
-            table.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            for (i, line) in kinds[kind].lines.enumerated() {
-                let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                let isToday = i == today
-                let ink = isToday ? Theme.Color.textPrimary : Theme.Color.textSecondary
-                let day = UILabel.make(isToday ? Theme.Font.secondaryStrong : Theme.Font.secondary, ink)
-                day.text = parts.first
-                let left = UIStackView(arrangedSubviews: [day])
-                left.axis = .vertical
-                left.spacing = Theme.Space.xxs
-                if kind == 0, marked.contains(i) {
-                    let note = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary)
-                    note.text = "Holiday hours"
-                    left.addArrangedSubview(note)
-                }
-                let time = UILabel.make(isToday ? Theme.Font.secondaryDigitsStrong : Theme.Font.secondaryDigits, ink, lines: 0)
-                time.text = parts.count > 1 ? parts[1].replacingOccurrences(of: ", ", with: "\n") : ""
-                time.textAlignment = .right
-                left.setContentHuggingPriority(.required, for: .horizontal)
-                left.setContentCompressionResistancePriority(.required, for: .horizontal)
-                let row = UIStackView(arrangedSubviews: [left, time])
-                row.alignment = .top
-                row.spacing = Theme.Space.m
-                row.isLayoutMarginsRelativeArrangement = true
-                row.layoutMargins = UIEdgeInsets(top: Theme.Space.s + 1, left: Theme.Space.m, bottom: Theme.Space.s + 1, right: Theme.Space.m)
-                if i > 0 {
-                    let line = UIView()
-                    line.backgroundColor = Theme.Color.separator
-                    line.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
-                    table.addArrangedSubview(line)
-                }
-                table.addArrangedSubview(row)
-            }
-        }
-        fill(0)
-        guard kinds.count > 1 else { return table }
-
-        let picker = UIStackView()
-        picker.spacing = Theme.Space.xs
-        var chips: [UIButton] = []
-        func mark(_ on: Int) {
-            for (i, b) in chips.enumerated() {
-                b.configuration?.baseBackgroundColor = i == on ? Theme.Color.selection : .clear
-                b.configuration?.baseForegroundColor = i == on ? Theme.Color.textPrimary : Theme.Color.textSecondary
-                b.accessibilityTraits = i == on ? [.button, .selected] : .button
-            }
-        }
-        for (i, kind) in kinds.enumerated() {
-            var c = UIButton.Configuration.filled()
-            c.title = kind.name
-            c.cornerStyle = .capsule
-            c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: Theme.Space.m, bottom: 6, trailing: Theme.Space.m)
-            c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = Theme.Font.secondaryStrong; return a }
-            let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
-                mark(i)
-                UIView.performWithoutAnimation { fill(i) }
-                // The table may have grown or shrunk: what's under it moves with it.
-                UIView.animate(withDuration: Theme.Motion.quick) { self?.view.layoutIfNeeded() }
-            })
-            chips.append(b)
-            picker.addArrangedSubview(b)
-        }
-        mark(0)
-        // Scrolls sideways if there are more kinds than fit.
-        let scroll = UIScrollView()
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.addSubview(picker)
-        picker.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            picker.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            picker.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            picker.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            picker.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            picker.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-        ])
-        let s = UIStackView(arrangedSubviews: [scroll, table])
-        s.axis = .vertical
-        s.spacing = Theme.Space.s
-        return s
+        let v = HoursView(kinds: kinds.map { HoursView.Kind(name: $0.name, lines: $0.lines) }, marked: marked)
+        v.relayout = { [weak self] in self?.view.layoutIfNeeded() }
+        return v
     }
 
     private func addressView(_ address: String) -> UIView {
