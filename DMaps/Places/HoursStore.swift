@@ -13,11 +13,12 @@ final class HoursStore {
     var onChange: (() -> Void)?
 
     typealias Tile = ApplePOIStore.Tile
-    /// Squares about 420m across in New York.
-    private static let z = 16
+    /// Squares about 210m across in New York: a block or two, so the 20 places Google gives for
+    /// one are most of what's there. (At twice the size, most closed places were missed.)
+    private static let z = 17
     private static let keepFor: TimeInterval = 30 * 86400
-    static let perDay = 100
-    private static let atOnce = 2
+    static let perDay = 600
+    private static let atOnce = 4
 
     private var done: [Tile: TimeInterval] = [:]
     private var running: Set<Tile> = []
@@ -39,7 +40,7 @@ final class HoursStore {
         let mid = MKMapPoint(x: visible.midX, y: visible.midY)
         func far(_ t: Tile) -> Double { hypot(t.rect.midX - mid.x, t.rect.midY - mid.y) }
         let tiles = Tile.over(visible, z: Self.z)
-        guard !tiles.isEmpty, tiles.count <= 24 else { return }
+        guard !tiles.isEmpty, tiles.count <= 80 else { return }
         let now = Date().timeIntervalSince1970
         for t in tiles.sorted(by: { far($0) < far($1) }) {
             guard running.count < Self.atOnce else { return }
@@ -130,7 +131,7 @@ final class HoursStore {
     // MARK: Disk
 
     private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("google-hours-1.json")
+        .appendingPathComponent("google-hours-2.json")
     private struct Saved: Codable {
         struct Square: Codable { var x: Int, y: Int, at: TimeInterval }
         var squares: [Square]
