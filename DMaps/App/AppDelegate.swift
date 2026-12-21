@@ -157,6 +157,28 @@ enum DebugScreens {
                         }
                     }
                 }
+            case "busy":
+                // Quick zooms and moves one on top of the other, as impatient fingers do: four in a row,
+                // each starting before the last has finished, then a rest. For counting names that flash
+                // (see PlaceLayer's "flicker").
+                let m = map.debugMap
+                let steps: [(Double, Double, Double)] = [(2, 0, 0), (0.5, 0, 0), (2.5, 0, 0), (0.4, 0, 0), (1, 0, 0.8), (1, 0, -0.8), (1, 0.8, 0), (1, -0.8, 0),
+                                                         (0.5, 0, 0), (2, 0, 0), (0.6, 0, 0.5), (1.7, 0.5, -0.5), (2, 0, 0), (0.5, -0.5, 0), (1, 0, 1), (1, 0, -1)]
+                for round in 0..<2 {
+                    for (i, s) in steps.enumerated() {
+                        let wait: Double = 5.0 + Double(round) * 15.0 + Double(i) * 0.4 + Double(i / 4) * 2.0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                            MainActor.assumeIsolated {
+                                var r = m.region
+                                r.center.latitude -= r.span.latitudeDelta * s.2
+                                r.center.longitude += r.span.longitudeDelta * s.1
+                                r.span.latitudeDelta *= s.0; r.span.longitudeDelta *= s.0
+                                debugMark("busy \(s)")
+                                m.setRegion(r, animated: true)
+                            }
+                        }
+                    }
+                }
             case "pan":
                 // Pans back and forth on its own, to measure whether pins keep up with the map.
                 var east = true

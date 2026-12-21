@@ -62,12 +62,35 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         var shown = false               // had room as a full pin last frame
         var name: Float = 0             // the name, where it sits now
         var side: NSTextAlignment?      // which side of the pin that is (nil: no name)
+        var named = false               // the name had its spot last frame (not: fading out there)
         var offset = CGPoint.zero       // from the place's point to the name's top-left corner
         var color = UIColor.white
         var colorKey = "stock"
         /// The name fading out where it sat before it changed sides.
         var old: (offset: CGPoint, side: NSTextAlignment, color: UIColor, colorKey: String, alpha: Float)?
+        #if DEBUG
+        var wanted = false, wantedSince: CFTimeInterval = 0, everWanted = false
+        var full = false, fullSince: CFTimeInterval = 0
+        #endif
     }
+
+    #if DEBUG
+    /// Counts of what reads as flicker, for the hitch log (DMAPS_HUD=1; DMAPS_SCREEN=busy is the run
+    /// to compare): a name that showed for under half a second, one that came back within half a
+    /// second of going, one that changed sides, and a pin that went between full size and a dot and
+    /// back within half a second.
+    private var flicker = (brief: 0, back: 0, sides: 0, pins: 0, said: 0, at: 0.0)
+    private func noteName(_ look: Look, wanted: Bool, now: CFTimeInterval) {
+        guard wanted != look.wanted else { return }
+        if look.everWanted, now - look.wantedSince < 0.5 { if wanted { flicker.back += 1 } else { flicker.brief += 1 } }
+        look.wanted = wanted; look.wantedSince = now; look.everWanted = true
+    }
+    private func notePin(_ look: Look, full: Bool, now: CFTimeInterval) {
+        guard full != look.full else { return }
+        if look.fullSince > 0, now - look.fullSince < 0.5 { flicker.pins += 1 }
+        look.full = full; look.fullSince = now
+    }
+    #endif
 
     /// Hysteresis between frames, so adjacent zoom levels don't flip places in and out: what showed last
     /// frame keeps a little slack to stay; something new needs clear room to appear. Names keep their side.
@@ -102,6 +125,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     private var haloRadius: CGFloat = 0
     /// The turn of the map in the last frame drawn: a different one now means it's being turned.
     private var lastNorth = 0.0
+    /// What was at the middle of the screen in the last frame drawn, and when the map last moved
+    /// fast (see `rushed` in `draw`).
+    private var lastMiddle: MKMapPoint?
+    private var lastRush: (zoom: CFTimeInterval, any: CFTimeInterval) = (0, 0)
     /// The scale (screen points per map point) the last frame was drawn at: a different one now means zooming.
     private var lastScale = 0.0
     private var looks: [String: Look] = [:]
@@ -395,6 +422,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Time since the last frame, for fades and springs. The first frame after a rest counts as one
         // tick (the rest isn't animation time), and a stall is capped so nothing jumps.
         let dt = wasAnimating ? Float(min(max(now - lastFrame, 1.0 / 120), 0.05)) : 1.0 / 60
+        let sinceLast = now - lastFrame
         lastFrame = now
         let dark = traitCollection.userInterfaceStyle == .dark
         let bounds = self.bounds
@@ -473,6 +501,24 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             Sprites.label(atlas, text: item.name, color: color, colorKey: colorKey, dark: dark, align: side)
         }
 
+        // Any quick movement, in or out or across, crowds and clears the screen by the frame: while the map rushes, room comes
+        // and goes by the frame, and whatever takes it up is gone again a moment later, which reads
+        // as names flashing. So while it rushes, and for a moment after, nothing new takes room: no
+        // name comes up or changes sides, and (in a zoom or a turn) no dot grows back into a pin.
+        // What's showing holds on for as long as it fits. When the map slows down, the rest comes
+        // in once, for where it has got to.
+        let middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        if sinceLast < 0.1, lastScale > 0 {
+            let per = 1 / max(sinceLast, 1.0 / 240)
+            let zoomRate = abs(log(Double(sx) / lastScale)) * per                   // e-folds a second
+            var turn = abs(view.north - lastNorth); if turn > .pi { turn = 2 * .pi - turn }
+            let slid = lastMiddle.map { let p = project($0); return Double(hypot(p.x - middle.x, p.y - middle.y)) } ?? 0
+            if zoomRate > 0.45 || turn * per > 0.6 { lastRush.zoom = now; lastRush.any = now }
+            else if slid * per > 650 { lastRush.any = now }
+        }
+        lastMiddle = view.mapPoint(at: middle)
+        let rushed = now - lastRush.any < 0.3, rushedZoom = now - lastRush.zoom < 0.3
+        if rushed { animating = true }
         let margin: CGFloat = 80
         let visible = bounds.insetBy(dx: -margin, dy: -margin)
         let chosen = selected?.key
@@ -489,10 +535,23 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         var points: [CGPoint] = []
         points.reserveCapacity(items.count)
         var leavingDone = false
-        for item in items {
+        // While the map rushes, a place that isn't showing yet waits if its spot is under a name
+        // that is: it would push the name out, in the middle of the movement.
+        var shownNames = CollisionGrid(cell: 48)
+        if rushed {
+            for item in items where !item.leaving {
+                guard let l = looks[item.key], l.named else { continue }
+                let pt = project(item.point)
+                shownNames.insert(CGRect(x: pt.x + l.offset.x, y: pt.y + l.offset.y, width: item.labelSize.width + Sprites.halo * 2 + 1, height: item.labelSize.height + Sprites.halo * 2))
+            }
+        }
+        var waiting: Set<Int> = []
+        for (i, item) in items.enumerated() {
             let pt = project(item.point)
             points.append(pt)
-            if !item.leaving, item.key != chosen, visible.contains(pt) { dots.insert(dotBox(pt)) }
+            guard !item.leaving, item.key != chosen, visible.contains(pt) else { continue }
+            if rushed, looks[item.key] == nil, !shownNames.isFree(dotBox(pt)) { waiting.insert(i); continue }
+            dots.insert(dotBox(pt))
         }
 
         // Where the user is. The dot takes its spot before anything else: names keep off it, a pin
@@ -556,6 +615,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 looks[item.key] = nil   // off screen: it fades in afresh when it comes back
                 continue
             }
+            if waiting.contains(i) { continue }
             if item.key == chosen || looks[item.key]?.shown == true { order.append(i) } else { late.append(i) }
         }
         let staying = order.count
@@ -609,7 +669,6 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // A quick zoom out (a two-finger tap, the map fitting a search) is over in a few frames, and
         // crowds everything together on the way: a name that isn't showing yet waits for it to end,
         // rather than coming up half way through and giving way again as it finishes.
-        let zoomingOutFast = Double(sx) < lastScale * 0.992
         var pins = CollisionGrid(cell: 48), names = CollisionGrid(cell: 48), held = CollisionGrid(cell: 48)
         if let meBox { pins.insert(meBox) }
         let blocked = meBox.map { obstacles + [$0] } ?? obstacles
@@ -635,9 +694,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         /// where it is now, which it may hold a little closer to its neighbours than a name arriving.
         /// Text reads toward its place: left-aligned on the right, right-aligned on the left, centered below.
         func placeName(_ i: Int, staying: Bool) {
-            if !staying, zoomingOutFast { return }
+            if !staying, rushed { return }
             let pt = points[i], iconBox = plans[i].iconBox, size = plans[i].nameSize
-            let wasOn = plans[i].look?.side
+            let wasOn = plans[i].look?.named == true ? plans[i].look?.side : nil
             let spots: [(CGPoint, NSTextAlignment)] = [
                 (CGPoint(x: iconBox.maxX + 1, y: pt.y - size.height / 2), .left),
                 (CGPoint(x: iconBox.minX - 1 - size.width, y: pt.y - size.height / 2), .right),
@@ -687,6 +746,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         }
         for i in order[..<staying] where plans[i].fits && plans[i].name == nil { placeName(i, staying: false) }
         for i in order[staying...] where plans[i].chip != nil {
+            // A dot stays a dot through a quick zoom (it would be a pin for a moment, and a dot again).
+            if rushedZoom, let l = plans[i].look, l.alpha > 0.5, l.mini > 0.5, items[i].key != chosen {
+                let m = chip * Self.miniScale
+                pins.insert(CGRect(x: points[i].x - m / 2, y: points[i].y - m / 2, width: m, height: m))
+                continue
+            }
             plans[i].fits = placePin(i, new: true)
             guard plans[i].fits else { continue }
             placeName(i, staying: true)
@@ -720,6 +785,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
             guard let chipSprite = plan.chip else { continue }
             let balloon = plan.balloon, iconBox = plan.iconBox, fits = plan.fits
+            look.named = fits && plan.name != nil
             look.shown = fits && !picked
 
             // Places never disappear: one with no room shrinks to a mini dot (as Apple Maps does) and
@@ -729,6 +795,11 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let underMe = !fits && !picked && meCore?.intersects(CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)) == true
             ease(&look.alpha, to: underMe ? 0 : 1)
             ease(&look.mini, to: fits ? 0 : 1)
+            #if DEBUG
+            if DebugHUD.enabled, !picked {
+                notePin(look, full: fits, now: now); noteName(look, wanted: fits && plan.name != nil, now: now)
+            }
+            #endif
 
             // Selected: it springs up into a balloon, tip on the place, and the round pin shrinks away
             // under it. Deselected: back down, without the bounce.
@@ -782,11 +853,16 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                         // Changing sides: the name fades out where it was while it fades in at its new spot.
                         look.old = (look.offset, was, look.color, look.colorKey, look.name)
                         look.name = 0
+                        #if DEBUG
+                        flicker.sides += 1
+                        #endif
                     }
                 }
+                // The spot is the name's from now on, even if its picture has to wait a frame to be
+                // drawn (see SpriteAtlas): otherwise it would have to win the spot again as a newcomer.
+                look.side = side; look.offset = at; look.color = color; look.colorKey = colorKey
                 if let l = name(item, side: side, color: color, colorKey: colorKey) {
-                    look.side = side; look.offset = at; look.color = color; look.colorKey = colorKey
-                    ease(&look.name, to: 1)
+                    ease(&look.name, to: 1, rate: 10)
                     emit(l, at: CGPoint(x: pt.x + at.x, y: pt.y + at.y), alpha: min(look.name, look.alpha))
                 }
             } else {
@@ -805,6 +881,13 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: -8, dy: -8).union(plan.name?.box ?? iconBox)))
         }
         placed = newPlaced
+        #if DEBUG
+        let total = flicker.brief + flicker.back + flicker.sides + flicker.pins
+        if DebugHUD.enabled, total != flicker.said, now - flicker.at > 0.5 {
+            flicker.said = total; flicker.at = now
+            debugMark("flicker names brief \(flicker.brief) back \(flicker.back) sides \(flicker.sides) pins \(flicker.pins)")
+        }
+        #endif
         // Places that have finished fading out are dropped, and the rest laid out once more without them.
         if leavingDone { itemsDirty = true; animating = true }
         lastScale = Double(sx)

@@ -36,6 +36,11 @@ final class MapFrameSync {
             let dx = m.x - x, dy = m.y - y
             return CGPoint(x: a * dx + b * dy, y: c * dx + d * dy)
         }
+        /// The map point at a spot on screen.
+        func mapPoint(at s: CGPoint) -> MKMapPoint {
+            let det = a * d - b * c
+            return MKMapPoint(x: x + (d * Double(s.x) - b * Double(s.y)) / det, y: y + (-c * Double(s.x) + a * Double(s.y)) / det)
+        }
         /// Screen points per map point.
         var scale: Double { (a * d - b * c).squareRoot() }
         /// Which way north is on screen, clockwise from up, in radians (0 when the map is north-up).
