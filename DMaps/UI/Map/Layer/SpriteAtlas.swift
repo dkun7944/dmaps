@@ -1,45 +1,81 @@
 import Metal
 import UIKit
 
-/// One big texture holding every pin and name the map layer draws. Each sprite is drawn once with
-/// Core Graphics (so text, emoji and SF Symbols render exactly as in UIKit), packed in rows, and then
-/// reused every frame. When it fills up, it starts over and redraws what's on screen.
+/// The texture holding every pin and name the map layer draws. Each sprite is drawn once with Core
+/// Graphics (so text, emoji and SF Symbols render exactly as in UIKit), packed in rows, and then
+/// reused every frame.
+///
+/// It has a few pages, filled one after the other. When the last one is full, the oldest is cleared
+/// and filled again. Nothing on screen is lost to that: while a page is the next to go, every sprite
+/// in it that gets used is drawn again into the page being filled (until that's done it's still
+/// drawn from where it is), so by the time the old page is cleared, only sprites nobody has asked
+/// for in a while are in it. (With one page that started over when full, everything on screen
+/// blinked each time: zoomed out, about once a second.)
 final class SpriteAtlas {
     struct Entry {
         var uv: SIMD4<Float>   // x, y, w, h in 0…1
         var size: CGSize       // points
         var anchor: CGPoint    // points from the sprite's top-left to the spot that sits on the map
+        var page = 0
     }
 
     let texture: MTLTexture
     let scale: CGFloat
     private let side = 2048
+    private static let pages = 4
     private var entries: [String: Entry] = [:]
+    /// The page being filled, and how many have been used so far (all of them, after the first round).
+    private var page = 0, used = 1
     private var x = 0, y = 0, rowHeight = 0
     /// Drawing a new sprite takes a fraction of a millisecond to a few, on the main thread, inside a
     /// frame. So each frame may spend only so long on new ones; the rest are refused (`starved` says
     /// so) and drawn in the frames that follow, where they fade in anyway.
     private var spent: CFTimeInterval = 0
     private(set) var starved = false
+    #if DEBUG
+    private var dropped: Set<String> = [], missed = 0
+    #endif
     private static let perFrame: CFTimeInterval = 0.004
 
     init?(device: MTLDevice, scale: CGFloat) {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2048, height: 2048, mipmapped: false)
+        let d = MTLTextureDescriptor()
+        d.textureType = .type2DArray
+        d.pixelFormat = .bgra8Unorm
+        d.width = 2048; d.height = 2048
+        d.arrayLength = Self.pages
         d.usage = .shaderRead
         guard let t = device.makeTexture(descriptor: d) else { return nil }
         texture = t
         self.scale = scale
     }
 
-    /// More than ~80% used: start over before this frame's sprites are looked up.
+    /// The page that is cleared next, once every page has been used.
+    private var oldest: Int? { used == Self.pages ? (page + 1) % Self.pages : nil }
+
+    /// The page being filled is nearly full: on to the next, before this frame's sprites are looked
+    /// up (never in the middle of a frame, whose sprites would be drawn over).
     func beginFrame() {
-        if y + rowHeight > side * 8 / 10 { reset() }
+        if y + rowHeight > side * 9 / 10 {
+            page = (page + 1) % Self.pages
+            used = min(Self.pages, used + 1)
+            #if DEBUG
+            // For the hitch log: how many sprites went, and how many of those dropped last time were
+            // wanted again before this (each of those blinked).
+            let before = entries.count, again = missed
+            dropped = Set(entries.filter { $0.value.page == page }.keys)
+            missed = 0
+            MainActor.assumeIsolated { debugMark("ATLAS page \(page): dropped \(dropped.count) of \(before) sprites; \(again) of the last lot were wanted again") }
+            #endif
+            entries = entries.filter { $0.value.page != page }
+            x = 0; y = 0; rowHeight = 0
+        }
         spent = 0
         starved = false
     }
 
     func reset() {
         entries.removeAll()
+        page = 0; used = 1
         x = 0; y = 0; rowHeight = 0
     }
 
@@ -47,14 +83,26 @@ final class SpriteAtlas {
 
     /// The sprite for `key`, drawing it first if it isn't in the atlas yet.
     func sprite(_ key: String, size: CGSize, anchor: CGPoint, draw: (CGContext) -> Void) -> Entry? {
-        if let e = entries[key] { return e }
-        guard spent < Self.perFrame else { starved = true; return nil }
+        let had = entries[key]
+        #if DEBUG
+        if had == nil, dropped.remove(key) != nil { missed += 1 }
+        #endif
+        // In use, and in the page that goes next: moved to the page being filled, when there's time.
+        if let had, had.page != oldest { return had }
+        guard spent < Self.perFrame else {
+            if had == nil { starved = true }
+            return had
+        }
         let began = CACurrentMediaTime()
         defer { spent += CACurrentMediaTime() - began }
         let w = Int((size.width * scale).rounded(.up)) + 2, h = Int((size.height * scale).rounded(.up)) + 2
-        guard w <= side, h <= side else { return nil }
+        guard w <= side, h <= side else { return had }
         if x + w > side { x = 0; y += rowHeight; rowHeight = 0 }
-        guard y + h <= side else { return nil }
+        // No room left in this page: the next frame starts a new one.
+        guard y + h <= side else {
+            if had == nil { starved = true }
+            return had
+        }
 
         let bytesPerRow = w * 4
         var pixels = [UInt8](repeating: 0, count: bytesPerRow * h)
@@ -69,11 +117,12 @@ final class SpriteAtlas {
             UIGraphicsPushContext(ctx)
             draw(ctx)
             UIGraphicsPopContext()
+            texture.replace(region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0, slice: page, withBytes: buf.baseAddress!,
+                            bytesPerRow: bytesPerRow, bytesPerImage: bytesPerRow * h)
         }
-        texture.replace(region: MTLRegionMake2D(x, y, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: bytesPerRow)
 
         let f = Float(side)
-        let e = Entry(uv: SIMD4(Float(x + 1) / f, Float(y + 1) / f, Float(w - 2) / f, Float(h - 2) / f), size: size, anchor: anchor)
+        let e = Entry(uv: SIMD4(Float(x + 1) / f, Float(y + 1) / f, Float(w - 2) / f, Float(h - 2) / f), size: size, anchor: anchor, page: page)
         entries[key] = e
         x += w
         rowHeight = max(rowHeight, h)

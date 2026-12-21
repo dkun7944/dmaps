@@ -455,7 +455,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         var moving = false      // by an amount that can be seen (see `isMoving`)
 
         /// Moves a value toward its target, quickly at first; true while it's still moving.
-        func ease(_ value: inout Float, to target: Float, rate: Float = 14) {
+        func ease(_ value: inout Float, to target: Float, rate: Float = 8) {
             guard value != target else { return }
             value += (target - value) * min(1, dt * rate)
             if abs(target - value) < 0.02 { value = target } else { animating = true }
@@ -469,13 +469,13 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let px = s == 1 ? (Float(x) * scale).rounded() : Float(x) * scale
             let py = s == 1 ? (Float(y) * scale).rounded() : Float(y) * scale
             sprites.append(SpriteInstance(rect: SIMD4(px, py, Float(w) * scale, Float(h) * scale),
-                                          uv: e.uv, spin: SIMD4(1, 0, 0, 0), alpha: alpha * Self.probeAlpha))
+                                          uv: e.uv, spin: SIMD4(1, 0, 0, 0), alpha: alpha * Self.probeAlpha, page: Float(e.page)))
         }
         /// A sprite sized freely and turned about its anchor (`turn`: radians clockwise), for the user's mark.
         func instance(_ e: SpriteAtlas.Entry, at pt: CGPoint, sx: CGFloat = 1, sy: CGFloat = 1, turn: Double = 0, alpha: Float) -> SpriteInstance {
             let x = pt.x - e.anchor.x * sx, y = pt.y - e.anchor.y * sy
             return SpriteInstance(rect: SIMD4(Float(x) * scale, Float(y) * scale, Float(e.size.width * sx) * scale, Float(e.size.height * sy) * scale),
-                                  uv: e.uv, spin: SIMD4(Float(cos(turn)), Float(sin(turn)), Float(pt.x) * scale, Float(pt.y) * scale), alpha: alpha)
+                                  uv: e.uv, spin: SIMD4(Float(cos(turn)), Float(sin(turn)), Float(pt.x) * scale, Float(pt.y) * scale), alpha: alpha, page: Float(e.page))
         }
         // A pin anywhere between resting (pop 0: the round pin, on the place) and selected (pop 1: the
         // balloon, its tip on the place). One shape all the way: the round pin lifts off the place
@@ -780,10 +780,11 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             if plans[i].name == nil { placeName(i, staying: false) }
         }
 
-        // One subtle stock color for every name, leaning blue like the map under it: light on the dark
-        // map, dark on the light one. A closed place's name is the same hue, fainter.
-        let stock = dark ? UIColor(red: 0.74, green: 0.81, blue: 0.94, alpha: 1) : UIColor(red: 0.22, green: 0.27, blue: 0.38, alpha: 1)
-        let faint = dark ? UIColor(red: 0.42, green: 0.48, blue: 0.61, alpha: 1) : UIColor(red: 0.55, green: 0.59, blue: 0.68, alpha: 1)
+        // One subtle stock color for every name, leaning blue like the map under it: on the dark map,
+        // half way from a light blue-gray to the slate blue of Apple's street names (0.41, 0.46, 0.56);
+        // dark on the light one. A closed place's name is the same hue, fainter.
+        let stock = dark ? UIColor(red: 0.575, green: 0.635, blue: 0.75, alpha: 1) : UIColor(red: 0.22, green: 0.27, blue: 0.38, alpha: 1)
+        let faint = dark ? UIColor(red: 0.36, green: 0.41, blue: 0.52, alpha: 1) : UIColor(red: 0.55, green: 0.59, blue: 0.68, alpha: 1)
 
         for i in order {
             let item = items[i], pt = points[i], plan = plans[i]
@@ -816,7 +817,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let m = chip * Self.miniScale
             let underMe = !fits && !picked && meCore?.intersects(CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)) == true
             ease(&look.alpha, to: underMe ? 0 : 1)
-            ease(&look.mini, to: fits ? 0 : 1)
+            ease(&look.mini, to: fits ? 0 : 1, rate: 14)
             #if DEBUG
             if DebugHUD.enabled, !picked {
                 notePin(look, full: fits, now: now); noteName(look, wanted: fits && plan.name != nil, now: now)
@@ -894,7 +895,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 } else if look.name <= 0.01 { look.side = nil }
             }
             if var old = look.old {
-                ease(&old.alpha, to: 0, rate: 18)
+                ease(&old.alpha, to: 0, rate: 9)
                 look.old = old.alpha > 0.01 ? old : nil
                 if old.alpha > 0.01, let l = name(item, side: old.side, color: old.color, colorKey: old.colorKey) {
                     emit(l, at: CGPoint(x: pt.x + old.offset.x, y: pt.y + old.offset.y), alpha: min(old.alpha, look.alpha))
@@ -959,6 +960,7 @@ private struct SpriteInstance {
     var uv: SIMD4<Float>
     var spin: SIMD4<Float>   // cos, sin, and the pivot in pixels
     var alpha: Float
+    var page: Float
 }
 
 /// Boxes already placed this frame, bucketed by screen area so each check only looks nearby.
