@@ -25,12 +25,29 @@ import UIKit.UIGestureRecognizerSubclass
 /// numbers (annotation views are rounded to whole pixels) and lets MapKit say which frame they belong to.
 @MainActor
 final class MapFrameSync {
-    /// A flat, north-up view of the map: the map point at the map view's top-left corner, and screen
-    /// points per map point across and down.
+    /// A flat view of the map, turned any way: the map point at the map view's top-left corner, and
+    /// the matrix that takes a step in map points to a step in screen points (a scale, and a turn
+    /// when the map isn't north-up).
     struct Camera: Hashable {
-        var x: Double, y: Double, sx: Double, sy: Double
+        var x: Double, y: Double
+        var a: Double, b: Double, c: Double, d: Double
 
-        func point(_ m: MKMapPoint) -> CGPoint { CGPoint(x: (m.x - x) * sx, y: (m.y - y) * sy) }
+        func point(_ m: MKMapPoint) -> CGPoint {
+            let dx = m.x - x, dy = m.y - y
+            return CGPoint(x: a * dx + b * dy, y: c * dx + d * dy)
+        }
+        /// Screen points per map point.
+        var scale: Double { (a * d - b * c).squareRoot() }
+        /// Which way north is on screen, clockwise from up, in radians (0 when the map is north-up).
+        var north: Double { atan2(-b, d) }
+        /// The same view with everything on screen moved by `s` points.
+        func moved(by s: CGPoint) -> Camera {
+            let det = a * d - b * c
+            var n = self
+            n.x -= (d * Double(s.x) - b * Double(s.y)) / det
+            n.y -= (-c * Double(s.x) + a * Double(s.y)) / det
+            return n
+        }
     }
 
     /// Called on the main thread when the map starts a frame, inside the map's own display tick.
@@ -73,10 +90,15 @@ final class MapFrameSync {
     /// What MKMapView reports right now.
     var reported: Camera? {
         guard let map, map.bounds.width > 0, map.bounds.height > 0 else { return nil }
-        let a = MKMapPoint(map.convert(CGPoint.zero, toCoordinateFrom: map))
-        let b = MKMapPoint(map.convert(CGPoint(x: map.bounds.width, y: map.bounds.height), toCoordinateFrom: map))
-        guard b.x > a.x, b.y > a.y else { return nil }
-        return Camera(x: a.x, y: a.y, sx: map.bounds.width / (b.x - a.x), sy: map.bounds.height / (b.y - a.y))
+        let w = Double(map.bounds.width), h = Double(map.bounds.height)
+        let o = MKMapPoint(map.convert(CGPoint.zero, toCoordinateFrom: map))
+        let r = MKMapPoint(map.convert(CGPoint(x: w, y: 0), toCoordinateFrom: map))
+        let l = MKMapPoint(map.convert(CGPoint(x: 0, y: h), toCoordinateFrom: map))
+        // Map points per screen point, across and down; the camera is the inverse.
+        let ux = (r.x - o.x) / w, uy = (r.y - o.y) / w, vx = (l.x - o.x) / h, vy = (l.y - o.y) / h
+        let det = ux * vy - vx * uy
+        guard det > 0, det.isFinite else { return nil }
+        return Camera(x: o.x, y: o.y, a: vy / det, b: -vx / det, c: -uy / det, d: ux / det)
     }
 
     /// The camera the map's latest frame shows. Call once per frame drawn, while Core Animation commits
@@ -107,12 +129,10 @@ final class MapFrameSync {
         }
         // None fits (not seen in testing): take the nearest and slide it onto MapKit's views.
         let best = misses.indices.min(by: { misses[$0] < misses[$1] }) ?? depth
-        var c = candidates[best]
+        let c = candidates[best]
         let dx = seen.map { $0.view.x - c.point($0.mapPoint).x }.reduce(0, +) / Double(seen.count)
         let dy = seen.map { $0.view.y - c.point($0.mapPoint).y }.reduce(0, +) / Double(seen.count)
-        c.x -= dx / c.sx
-        c.y -= dy / c.sy
-        return c
+        return c.moved(by: CGPoint(x: dx, y: dy))
     }
 
     private func mapStartedFrame() {

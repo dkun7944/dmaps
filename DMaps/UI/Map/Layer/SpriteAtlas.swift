@@ -141,6 +141,57 @@ enum Sprites {
         }
     }
 
+    // MARK: Where the user is
+
+    static let meDot: CGFloat = 22
+    static let meReach: CGFloat = 60
+    static let meHalo: CGFloat = 120
+    private static let meBlue = UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1)
+
+    /// Apple's: a blue dot in a white ring.
+    static func me(_ atlas: SpriteAtlas) -> SpriteAtlas.Entry? {
+        let d = meDot, pad: CGFloat = 5, side = d + pad * 2
+        return atlas.sprite("me", size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
+            let outer = CGRect(x: pad, y: pad, width: d, height: d)
+            ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 4, color: UIColor(white: 0, alpha: 0.35).cgColor)
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fillEllipse(in: outer)
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            ctx.setFillColor(meBlue.cgColor)
+            ctx.fillEllipse(in: outer.insetBy(dx: 3.5, dy: 3.5))
+        }
+    }
+
+    /// The way the phone points: a beam of light from the dot, drawn pointing up and 30° to each
+    /// side, fading out with distance. The layer turns it, and widens it when the compass is unsure.
+    static func meBeam(_ atlas: SpriteAtlas) -> SpriteAtlas.Entry? {
+        let r = meReach, half = r * sin(.pi / 6) + 1
+        return atlas.sprite("me-beam", size: CGSize(width: half * 2, height: r), anchor: CGPoint(x: half, y: r)) { ctx in
+            let apex = CGPoint(x: half, y: r)
+            ctx.move(to: apex)
+            ctx.addArc(center: apex, radius: r, startAngle: -.pi / 2 - .pi / 6, endAngle: -.pi / 2 + .pi / 6, clockwise: false)
+            ctx.closePath()
+            ctx.clip()
+            let g = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+                               colors: [meBlue.withAlphaComponent(0.85).cgColor, meBlue.withAlphaComponent(0.4).cgColor, meBlue.withAlphaComponent(0).cgColor] as CFArray,
+                               locations: [0, 0.45, 1])!
+            ctx.drawRadialGradient(g, startCenter: apex, startRadius: meDot / 2 - 2, endCenter: apex, endRadius: r, options: [.drawsBeforeStartLocation])
+        }
+    }
+
+    /// How sure the position is: a faint blue disc, which the layer sizes to the uncertainty.
+    static func meHalo(_ atlas: SpriteAtlas) -> SpriteAtlas.Entry? {
+        let d = meHalo
+        return atlas.sprite("me-halo", size: CGSize(width: d, height: d), anchor: CGPoint(x: d / 2, y: d / 2)) { ctx in
+            let box = CGRect(x: 0.5, y: 0.5, width: d - 1, height: d - 1)
+            ctx.setFillColor(meBlue.withAlphaComponent(0.13).cgColor)
+            ctx.fillEllipse(in: box)
+            ctx.setStrokeColor(meBlue.withAlphaComponent(0.3).cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.strokeEllipse(in: box)
+        }
+    }
+
     /// Where a name's lines break: one line if it's short, otherwise the narrowest width that still fits
     /// in two lines (so the two come out about even, as Apple's do), and three only if two can't hold
     /// it. Never cut short with "…".

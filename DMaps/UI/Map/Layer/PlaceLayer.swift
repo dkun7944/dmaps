@@ -9,8 +9,9 @@ import UIKit
 /// is animated: places fade in and out, a name that changes sides fades across, and the selected
 /// place springs up into a balloon and back.
 ///
-/// The map can't rotate or tilt (see MapViewController), so projection is a straight scale of the
-/// map's visible rectangle.
+/// The map can turn but not tilt (see MapViewController), so projection is a scale and a turn of
+/// the map's plane (MapFrameSync.Camera). Pins and names stay upright. Where the user is, and
+/// which way the phone points, is drawn here too, and everything else keeps off it.
 @MainActor
 final class PlaceLayer: MTKView, MTKViewDelegate {
     enum Mark: Equatable {
@@ -90,6 +91,17 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     var warm = false { didSet { if warm != oldValue { redraw() } } }
     private var items: [Item] = []
     private var itemsDirty = true
+
+    // Where the user is. The dot glides to each new fix and the beam turns to each new heading.
+    private var me: (point: MKMapPoint, accuracy: Double)?
+    private var meShown: MKMapPoint?
+    private var meOnScreen = false
+    /// Degrees clockwise from north, and how far off that may be (nil: no compass).
+    private var heading: (degrees: Double, accuracy: Double)?
+    private var beam: (angle: Double, alpha: Float, width: Float) = (0, 0, 1)
+    private var haloRadius: CGFloat = 0
+    /// The turn of the map in the last frame drawn: a different one now means it's being turned.
+    private var lastNorth = 0.0
     /// The scale (screen points per map point) the last frame was drawn at: a different one now means zooming.
     private var lastScale = 0.0
     private var looks: [String: Look] = [:]
@@ -199,6 +211,19 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     }
 
     var shownPlaces: [Place] { ours }
+
+    /// The user's position (nil: not known), and how many meters off it may be.
+    func setMe(_ c: CLLocationCoordinate2D?, accuracy: Double = 0) {
+        me = c.map { (MKMapPoint($0), max(0, accuracy)) }
+        if me == nil { meShown = nil }
+        redraw()
+    }
+
+    /// Which way the phone points (nil: not known). Only drawn if the dot is in view.
+    func setHeading(_ degrees: Double?, accuracy: Double = 0) {
+        heading = degrees.map { ($0, accuracy) }
+        if meOnScreen { redraw() }
+    }
 
     /// Emoji a place was already shown with as one of Apple's places, by Google place id: shown later
     /// as one of ours, it keeps the same emoji instead of switching to Google's category.
@@ -376,13 +401,17 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Points to drawable pixels, from the drawable itself (MTKView's own scale factor can disagree).
         let scale = Float(drawableSize.width / max(bounds.width, 1))
 
-        // The map is flat and north-up, so the camera is a scale and an offset.
+        // The map is flat, so the camera is a scale, a turn and an offset.
         let origin = convert(CGPoint.zero, to: map)
-        let sx = CGFloat(camera.sx), sy = CGFloat(camera.sy)
-        let a = MKMapPoint(x: camera.x + Double(origin.x) / camera.sx, y: camera.y + Double(origin.y) / camera.sy)
-        func project(_ p: MKMapPoint) -> CGPoint { CGPoint(x: (p.x - a.x) * sx, y: (p.y - a.y) * sy) }
+        let view = origin == .zero ? camera : camera.moved(by: CGPoint(x: -origin.x, y: -origin.y))
+        let sx = CGFloat(view.scale)
+        let (ox, oy, ma, mb, mc, md) = (view.x, view.y, view.a, view.b, view.c, view.d)
+        func project(_ p: MKMapPoint) -> CGPoint {
+            let dx = p.x - ox, dy = p.y - oy
+            return CGPoint(x: ma * dx + mb * dy, y: mc * dx + md * dy)
+        }
         #if DEBUG
-        SyncProbe.shared.ourFrame(drawable, x: a.x, y: a.y, scale: Double(sx), depth: frameSync.depth)
+        SyncProbe.shared.ourFrame(drawable, x: view.x, y: view.y, scale: Double(sx), depth: frameSync.depth)
         #endif
 
         atlas.beginFrame()
@@ -406,14 +435,20 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let px = s == 1 ? (Float(x) * scale).rounded() : Float(x) * scale
             let py = s == 1 ? (Float(y) * scale).rounded() : Float(y) * scale
             sprites.append(SpriteInstance(rect: SIMD4(px, py, Float(w) * scale, Float(h) * scale),
-                                          uv: e.uv, alpha: alpha * Self.probeAlpha))
+                                          uv: e.uv, spin: SIMD4(1, 0, 0, 0), alpha: alpha * Self.probeAlpha))
+        }
+        /// A sprite sized freely and turned about its anchor (`turn`: radians clockwise), for the user's mark.
+        func instance(_ e: SpriteAtlas.Entry, at pt: CGPoint, sx: CGFloat = 1, sy: CGFloat = 1, turn: Double = 0, alpha: Float) -> SpriteInstance {
+            let x = pt.x - e.anchor.x * sx, y = pt.y - e.anchor.y * sy
+            return SpriteInstance(rect: SIMD4(Float(x) * scale, Float(y) * scale, Float(e.size.width * sx) * scale, Float(e.size.height * sy) * scale),
+                                  uv: e.uv, spin: SIMD4(Float(cos(turn)), Float(sin(turn)), Float(pt.x) * scale, Float(pt.y) * scale), alpha: alpha)
         }
         // A pin anywhere between resting (pop 0: the round pin, on the place) and selected (pop 1: the
         // balloon, its tip on the place). One shape all the way: the round pin lifts off the place
         // onto the balloon's head, which uncovers the tail under it, and then fades into the head it
         // is sitting on. (Each used to fade where it rests, the pin on the place and the balloon
         // above it, which showed the emoji twice for a few frames, longest on the way back down.)
-        func emitPin(chip c: SpriteAtlas.Entry, balloon b: SpriteAtlas.Entry?, at pt: CGPoint, pop: Float, mini: Float, alpha: Float, faint: Bool) {
+        func emitPin(chip c: SpriteAtlas.Entry, balloon b: SpriteAtlas.Entry?, at pt: CGPoint, pop: Float, mini: Float, alpha: Float) {
             let rest = 1 - (1 - Self.miniScale) * CGFloat(mini)
             guard let b else { emit(c, at: pt, scale: rest, alpha: alpha); return }
             func smooth(_ from: CGFloat, _ to: CGFloat, _ x: CGFloat) -> CGFloat {
@@ -458,6 +493,57 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let pt = project(item.point)
             points.append(pt)
             if !item.leaving, item.key != chosen, visible.contains(pt) { dots.insert(dotBox(pt)) }
+        }
+
+        // Where the user is. The dot takes its spot before anything else: names keep off it, a pin
+        // that would touch it is a mini dot, and a mini dot that would still touch it isn't drawn.
+        var under: [SpriteInstance] = [], over: [SpriteInstance] = []
+        var meBox: CGRect?, meCore: CGRect?
+        meOnScreen = false
+        if let me {
+            var at = meShown ?? me.point
+            let off = hypot(me.point.x - at.x, me.point.y - at.y) * Double(sx)      // screen points to go
+            if off > 0.3, off < 400 {
+                let k = Double(min(1, dt * 7))
+                at = MKMapPoint(x: at.x + (me.point.x - at.x) * k, y: at.y + (me.point.y - at.y) * k)
+                animating = true
+            } else {
+                at = me.point
+            }
+            meShown = at
+            let pt = project(at)
+            // How sure the fix is, once that's wider than the dot.
+            let sure = CGFloat(me.accuracy * MKMapPointsPerMeterAtLatitude(at.coordinate.latitude)) * sx
+            let wantHalo = sure > Sprites.meDot ? min(sure, 2000) : 0
+            if abs(wantHalo - haloRadius) > 0.5 { haloRadius += (wantHalo - haloRadius) * CGFloat(min(1, dt * 7)); animating = true } else { haloRadius = wantHalo }
+            if bounds.insetBy(dx: -max(Sprites.meReach, haloRadius), dy: -max(Sprites.meReach, haloRadius)).contains(pt) {
+                meOnScreen = true
+                let r = Sprites.meDot / 2
+                meCore = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
+                meBox = meCore!.insetBy(dx: -4, dy: -4)
+                dots.insert(meBox!)
+                if haloRadius > 1, let h = Sprites.meHalo(atlas) {
+                    let s = haloRadius * 2 / Sprites.meHalo
+                    under.append(instance(h, at: pt, sx: s, sy: s, alpha: 1))
+                }
+                // The beam: turns the short way round to each new heading, and is wider the less sure it is.
+                var wantAlpha: Float = 0
+                if let heading {
+                    wantAlpha = 1
+                    let want = view.north + heading.degrees * .pi / 180
+                    var d = (want - beam.angle).truncatingRemainder(dividingBy: 2 * .pi)
+                    if d > .pi { d -= 2 * .pi } else if d < -.pi { d += 2 * .pi }
+                    if beam.alpha < 0.02 || abs(d) < 0.004 { beam.angle = want } else { beam.angle += d * Double(min(1, dt * 12)); animating = true }
+                    let halfAngle = max(22, min(60, heading.accuracy)) * .pi / 180
+                    let wantWidth = Float(tan(halfAngle) / tan(.pi / 6))
+                    if abs(wantWidth - beam.width) > 0.01, beam.alpha > 0.02 { beam.width += (wantWidth - beam.width) * min(1, dt * 6); animating = true } else { beam.width = wantWidth }
+                }
+                if abs(wantAlpha - beam.alpha) > 0.02 { beam.alpha += (wantAlpha - beam.alpha) * min(1, dt * 8); animating = true } else { beam.alpha = wantAlpha }
+                if beam.alpha > 0.01, let b = Sprites.meBeam(atlas) {
+                    under.append(instance(b, at: pt, sx: CGFloat(beam.width), turn: beam.angle, alpha: beam.alpha))
+                }
+                if let d = Sprites.me(atlas) { over.append(instance(d, at: pt, alpha: 1)) }
+            }
         }
 
         // Places already on screen come first (in their usual order), then newcomers: something coming
@@ -518,12 +604,15 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // that can newly land on a showing pin is a name (one sliding in from the screen's edge, or
         // changing sides): then the name is what gives way. Zooming out brings places together, and
         // there the lesser pin goes, as it always has.
-        let zooming = abs(Double(sx) / max(lastScale, 1e-12) - 1) > 0.002
+        // Turning the map does the same as zooming: pins stay upright, so their boxes swing into each other.
+        let zooming = abs(Double(sx) / max(lastScale, 1e-12) - 1) > 0.002 || abs(view.north - lastNorth) > 0.002
         // A quick zoom out (a two-finger tap, the map fitting a search) is over in a few frames, and
         // crowds everything together on the way: a name that isn't showing yet waits for it to end,
         // rather than coming up half way through and giving way again as it finishes.
         let zoomingOutFast = Double(sx) < lastScale * 0.992
         var pins = CollisionGrid(cell: 48), names = CollisionGrid(cell: 48), held = CollisionGrid(cell: 48)
+        if let meBox { pins.insert(meBox) }
+        let blocked = meBox.map { obstacles + [$0] } ?? obstacles
         if !zooming {
             for i in order[..<staying] where plans[i].chip != nil && items[i].key != chosen { held.insert(plans[i].iconBox) }
         }
@@ -580,7 +669,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                                    (CGPoint(x: pt.x - 10 - size.width, y: pt.y - size.height / 2 - 4), .right),
                                    (CGPoint(x: pt.x + 10, y: pt.y - size.height / 2 - 4), .left)] {
                 let box = CGRect(origin: corner, size: size)
-                if obstacles.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(box) }) { continue }
+                if blocked.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(box) }) { continue }
                 if side == .center || (box.minX >= 2 && box.maxX <= bounds.width - 2) { choice = (box, side); break }
             }
             plans[i].name = choice
@@ -604,9 +693,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             if plans[i].name == nil { placeName(i, staying: false) }
         }
 
-        // One subtle stock color for every name: muted light gray on the dark map, muted dark gray on the light one.
-        let stock = dark ? UIColor(red: 0.80, green: 0.82, blue: 0.86, alpha: 1) : UIColor(red: 0.29, green: 0.30, blue: 0.33, alpha: 1)
-        let faint = Theme.Color.textTertiary.resolvedColor(with: traitCollection)
+        // One subtle stock color for every name, leaning blue like the map under it: light on the dark
+        // map, dark on the light one. A closed place's name is the same hue, fainter.
+        let stock = dark ? UIColor(red: 0.74, green: 0.81, blue: 0.94, alpha: 1) : UIColor(red: 0.22, green: 0.27, blue: 0.38, alpha: 1)
+        let faint = dark ? UIColor(red: 0.42, green: 0.48, blue: 0.61, alpha: 1) : UIColor(red: 0.55, green: 0.59, blue: 0.68, alpha: 1)
 
         for i in order {
             let item = items[i], pt = points[i], plan = plans[i]
@@ -620,7 +710,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 if look.alpha <= 0.01 { leavingDone = true; continue }
                 if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) {
                     emitPin(chip: c, balloon: look.pop > 0.02 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) : nil,
-                            at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha, faint: item.closed)
+                            at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
                 }
                 if let side = look.side, look.name > 0.01, let l = name(item, side: side, color: look.color, colorKey: look.colorKey) {
                     emit(l, at: CGPoint(x: pt.x + look.offset.x, y: pt.y + look.offset.y), alpha: min(look.name, look.alpha))
@@ -634,7 +724,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
             // Places never disappear: one with no room shrinks to a mini dot (as Apple Maps does) and
             // only its name gives way. (Which of Apple's are on the map at a zoom is ApplePOIStore's say.)
-            ease(&look.alpha, to: 1)
+            // (Except right under the user's dot: there even a mini dot would touch it.)
+            let m = chip * Self.miniScale
+            let underMe = !fits && !picked && meCore?.intersects(CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)) == true
+            ease(&look.alpha, to: underMe ? 0 : 1)
             ease(&look.mini, to: fits ? 0 : 1)
 
             // Selected: it springs up into a balloon, tip on the place, and the round pin shrinks away
@@ -655,7 +748,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 // A point of the balloon's height, or half a point a frame.
                 if abs(look.pop - target) > 0.02 || abs(look.popSpeed) > 0.6 { moving = true }
             }
-            emitPin(chip: chipSprite, balloon: balloon, at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha, faint: item.closed)
+            emitPin(chip: chipSprite, balloon: balloon, at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
 
             guard fits else {
                 // No room for the name either.
@@ -664,7 +757,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     emit(l, at: CGPoint(x: pt.x + look.offset.x, y: pt.y + look.offset.y), alpha: min(look.name, look.alpha))
                 } else if look.name <= 0.01 { look.side = nil }
                 look.old = nil
-                let m = chip * Self.miniScale
+                if underMe { continue }
                 newPlaced.append((item.key, item.mark, CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m).insetBy(dx: -6, dy: -6)))
                 continue
             }
@@ -715,6 +808,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Places that have finished fading out are dropped, and the rest laid out once more without them.
         if leavingDone { itemsDirty = true; animating = true }
         lastScale = Double(sx)
+        lastNorth = view.north
         // Sprites that had to wait for the next frame (see SpriteAtlas): there has to be a next frame.
         if atlas.starved { animating = true }
         // The balloon a pin turns into when it's tapped is drawn ahead of the tap, one a frame while
@@ -727,6 +821,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
         // Front-most last: the list is highest priority first, so draw it reversed.
         sprites.reverse()
+        // The user's beam goes under everything and the dot over everything.
+        if !under.isEmpty || !over.isEmpty { sprites = under + sprites + over }
         guard let cmd = queue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
         if !sprites.isEmpty {
             enc.setRenderPipelineState(pipeline)
@@ -756,6 +852,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 private struct SpriteInstance {
     var rect: SIMD4<Float>
     var uv: SIMD4<Float>
+    var spin: SIMD4<Float>   // cos, sin, and the pivot in pixels
     var alpha: Float
 }
 

@@ -2,10 +2,12 @@
 using namespace metal;
 
 // One sprite: a screen rectangle (pixels, top-left origin), the matching rectangle in the atlas
-// (0…1), and an opacity. Drawn as a 4-vertex strip, one instance per sprite.
+// (0…1), a turn (its cosine and sine, clockwise, about a pivot in pixels), and an opacity. Drawn as
+// a 4-vertex strip, one instance per sprite.
 struct Sprite {
     float4 rect;
     float4 uv;
+    float4 spin;
     float alpha;
 };
 
@@ -22,6 +24,8 @@ vertex VOut placeLayerVertex(uint vid [[vertex_id]],
     Sprite s = sprites[iid];
     float2 corner = float2(vid & 1, vid >> 1);                 // (0,0) (1,0) (0,1) (1,1)
     float2 px = s.rect.xy + corner * s.rect.zw;
+    float2 rel = px - s.spin.zw;
+    px = s.spin.zw + float2(rel.x * s.spin.x - rel.y * s.spin.y, rel.x * s.spin.y + rel.y * s.spin.x);
     VOut o;
     o.position = float4(px.x / viewport.x * 2 - 1, 1 - px.y / viewport.y * 2, 0, 1);
     o.uv = s.uv.xy + corner * s.uv.zw;

@@ -32,6 +32,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private var savedButton: UIButton?
     /// Under the star: which kinds of Apple's places show.
     private let kindFilter = ChromeCapsule()
+    /// Under that, while the map is turned: points north, and a tap turns the map back.
+    private let compass = ChromeCapsule()
+    private var compassButton: UIButton?
     /// Saved places on the map (rather than Apple's). Asked every frame while the map moves, so it's
     /// read once and kept here; the star writes it back to defaults.
     private var savedOn: Bool {
@@ -78,14 +81,14 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         view.backgroundColor = Theme.Color.background
 
         map.delegate = self
-        // Screenshot runs (DMAPS_SCREEN) never ask for location, so no prompt covers the screen.
-        map.showsUserLocation = !Self.screenshotRun
+        // Where the user is is drawn by our layer too (see `startLocation`), not by MapKit.
+        map.showsUserLocation = false
         map.showsCompass = false
         // Apple's places are drawn by our layer instead, alongside ours, so the two never collide.
         map.pointOfInterestFilter = Self.nativePOIs ? .includingAll : .excludingAll
         map.selectableMapFeatures = []
-        // Flat and north-up: the layer's projection is a straight scale of the visible map.
-        map.isRotateEnabled = false
+        // Flat: the layer's projection is a scale and a turn of the visible map. Two fingers turn it.
+        map.isRotateEnabled = true
         map.isPitchEnabled = false
         tint.setWarm(savedOn, animated: false)
         placeLayer.warm = savedOn
@@ -113,6 +116,16 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let start = ProcessInfo.processInfo.environment["DMAPS_DEMO"] == "1" || PlacesAPI.isDemo ? DemoPlaces.center
             : (location.location?.coordinate ?? DemoPlaces.center)
         map.setRegion(MKCoordinateRegion(center: start, latitudinalMeters: 700, longitudinalMeters: 700), animated: false)
+        #if DEBUG
+        // DMAPS_TURN=degrees: the map starts turned, for screenshots.
+        if let turn = ProcessInfo.processInfo.environment["DMAPS_TURN"].flatMap(Double.init) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [map] in
+                guard let c = map.camera.copy() as? MKMapCamera else { return }
+                c.heading = turn
+                map.setCamera(c, animated: false)
+            }
+        }
+        #endif
 
         controls.addButton(symbol: "map", label: "Map style", menu: { [weak self] in self?.styleMenu() ?? [] })
         controls.addButton(symbol: "location", label: "My location") { [weak self] in self?.centerOnUser() }
@@ -122,7 +135,12 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         view.addSubview(savedToggle)
         kindFilter.addButton(symbol: "line.3.horizontal.decrease", label: "Kinds of places", menu: { [weak self] in self?.kindMenu() ?? [] })
         view.addSubview(kindFilter)
+        compassButton = compass.addButton(symbol: "location.north.line.fill", label: "North up") { [weak self] in self?.faceNorth() }
+        compass.alpha = 0
+        view.addSubview(compass)
         NSLayoutConstraint.activate([
+            compass.topAnchor.constraint(equalTo: kindFilter.bottomAnchor, constant: Theme.Space.s),
+            compass.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
             kindFilter.topAnchor.constraint(equalTo: savedToggle.bottomAnchor, constant: Theme.Space.s),
             kindFilter.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
             controls.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
@@ -137,9 +155,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         #endif
 
         location.delegate = self
+        // Screenshot runs (DMAPS_SCREEN) never ask for location, so no prompt covers the screen.
         if location.authorizationStatus == .notDetermined, !Self.screenshotRun {
             location.requestWhenInUseAuthorization()
         }
+        startLocation()
 
         NotificationCenter.default.addObserver(forName: Favorites.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadPins() }
@@ -219,7 +239,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     func sheetTopChanged(_ top: CGFloat, animated: Bool) {
         let hidden = top < kindFilter.frame.maxY + Theme.Space.s
         guard (controls.alpha == 0) != hidden else { return }
-        let change = { self.controls.alpha = hidden ? 0 : 1; self.savedToggle.alpha = hidden ? 0 : 1; self.kindFilter.alpha = hidden ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
+        let change = { self.controls.alpha = hidden ? 0 : 1; self.savedToggle.alpha = hidden ? 0 : 1; self.kindFilter.alpha = hidden ? 0 : 1; self.compass.alpha = hidden || !self.turned ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
         animated ? UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState], animations: change) : change()
         updateObstacles()
     }
@@ -324,7 +344,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             to.y = min(max(to.y, free.minY + up), free.maxY - down)
             // The buttons run down the right edge: step out to their left, or to under them,
             // whichever is nearer.
-            let buttons = controls.alpha > 0.01 ? controls.frame.union(kindFilter.frame).insetBy(dx: -Theme.Space.s, dy: -Theme.Space.s) : .null
+            let buttons = controls.alpha > 0.01 ? controls.frame.union(compass.alpha > 0.01 ? compass.frame : kindFilter.frame).insetBy(dx: -Theme.Space.s, dy: -Theme.Space.s) : .null
             let box = CGRect(x: to.x - half, y: to.y - up, width: 2 * half, height: up + down)
             if box.intersects(buttons) {
                 let left = box.maxX - buttons.minX, under = buttons.maxY - box.minY
@@ -402,7 +422,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// Apple's places near what's on screen, from what's been looked up so far; none while zoomed out,
     /// and none during a search: then the map shows the results and nothing else.
     private func refreshApplePOIs() {
-        let r = map.region
+        let r = flatRegion
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn, query == nil else { return placeLayer.setApple([]) }
         heldBack = zoomAhead > 1.03
         let all = applePOIs.shown(in: r, zoomingOutBy: zoomAhead), off = PlaceKind.hidden
@@ -438,10 +458,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// they aren't showing, so only a little is fetched ahead, for when the star is tapped.
     private func wantApplePOIs(moving: Bool = false) {
         let r = map.visibleMapRect
-        guard map.bounds.width > 0, r.width > 0, map.region.span.latitudeDelta < ApplePOIStore.maxSpan else { return }
-        applePOIs.want(r, scale: Double(map.bounds.width) / r.width, eager: !savedOn, moving: moving)
+        let span = flatRegion.span.latitudeDelta
+        guard map.bounds.width > 0, r.width > 0, span < ApplePOIStore.maxSpan else { return }
+        applePOIs.want(r, scale: placeLayer.frameSync.reported?.scale ?? Double(map.bounds.width) / r.width, eager: !savedOn, moving: moving)
         // Their hours (paid for): only for what is being looked at, up close, with the map at rest.
-        if !moving, !savedOn, query == nil, map.region.span.latitudeDelta < 0.02 { hours.want(r) } else { hours.want(.null) }
+        if !moving, !savedOn, query == nil, span < 0.02 { hours.want(r) } else { hours.want(.null) }
     }
     private var lastAppleLook: CFTimeInterval = 0
     private var lastAppleSpan = Double.infinity
@@ -450,6 +471,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private func updateObstacles() {
         var list: [CGRect] = []
         if controls.alpha > 0.01 { list += [controls.frame, savedToggle.frame, kindFilter.frame] }
+        if compass.alpha > 0.01 || (turned && controls.alpha > 0.01) { list.append(compass.frame) }
         if !searchAreaButton.isHidden, searchAreaButton.alpha > 0.01 { list.append(searchAreaButton.frame) }
         placeLayer.obstacles = list.map { view.convert($0, to: placeLayer) }
     }
@@ -494,12 +516,13 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         SyncProbe.shared.region()
         #endif
         placeLayer.regionChanged()
+        updateCompass()
         // Apple's places follow the map as it moves, not only when it comes to rest: what's already
         // known for the new ground shows straight away. A few times a second is plenty for a pan; a
         // zoom out is followed closely, so that places thin a few at a time as it goes.
         mapMoving = true
         guard !savedOn else { return }
-        let now = CACurrentMediaTime(), span = mapView.region.span.latitudeDelta
+        let now = CACurrentMediaTime(), span = flatRegion.span.latitudeDelta
         let dt = now - lastFrame.at
         if dt > 0.004 {   // (the map sometimes reports one frame twice)
             if lastFrame.span > 0, span > lastFrame.span * 1.0005 {
@@ -531,13 +554,14 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         zoomAhead = 1
         placeLayer.frameSync.settled()
         placeLayer.redraw()
+        updateCompass()
         refreshApplePOIs()
         wantApplePOIs()
         let own = CACurrentMediaTime() - ownMove < 1.5
         ownMove = 0
         guard query != nil, !own, let searched = searchedRegion else { return }
         // Moved or zoomed noticeably since the search: offer to search here instead.
-        let r = map.region
+        let r = flatRegion
         let moved = abs(r.center.latitude - searched.center.latitude) > searched.span.latitudeDelta * 0.3
             || abs(r.center.longitude - searched.center.longitude) > searched.span.longitudeDelta * 0.3
             || abs(r.span.latitudeDelta / searched.span.latitudeDelta - 1) > 0.4
@@ -613,12 +637,91 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         case .notDetermined:
             location.requestWhenInUseAuthorization()
         default:
-            guard let c = map.userLocation.location?.coordinate ?? location.location?.coordinate else { return }
-            map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 600, longitudinalMeters: 600), animated: true)
+            guard let c = location.location?.coordinate else { return }
+            show(c, across: 600, animated: true)
         }
     }
 
+    /// Centers the map on a spot with about this many meters across the screen, turned as it is.
+    private func show(_ c: CLLocationCoordinate2D, across meters: Double, animated: Bool) {
+        guard turned, let cam = placeLayer.frameSync.reported, let next = map.camera.copy() as? MKMapCamera else {
+            return map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: meters, longitudinalMeters: meters), animated: animated)
+        }
+        let now = Double(map.bounds.width) / cam.scale / MKMapPointsPerMeterAtLatitude(map.centerCoordinate.latitude)
+        next.centerCoordinate = c
+        next.centerCoordinateDistance *= meters / max(now, 1)
+        map.setCamera(next, animated: animated)
+    }
+
+    // MARK: Turning
+
+    /// What the map shows as if it were north-up: the same center and zoom. (`map.region` grows as
+    /// the map turns, since it's the box around a turned screen, and would read as zooming out.)
+    private var flatRegion: MKCoordinateRegion {
+        guard turned, let cam = placeLayer.frameSync.reported else { return map.region }
+        let w = Double(map.bounds.width) / cam.scale, h = Double(map.bounds.height) / cam.scale
+        let mid = MKMapPoint(map.centerCoordinate)
+        return MKCoordinateRegion(MKMapRect(x: mid.x - w / 2, y: mid.y - h / 2, width: w, height: h))
+    }
+
+    /// The map isn't north-up. Then a compass shows under the other buttons: its needle points
+    /// north, and a tap turns the map back.
+    private var turned = false
+
+    private func updateCompass() {
+        let h = map.camera.heading
+        compassButton?.transform = CGAffineTransform(rotationAngle: -h * .pi / 180)
+        let on = min(h, 360 - h) > 0.5
+        guard on != turned else { return }
+        turned = on
+        let shown: CGFloat = on && controls.alpha > 0.01 ? 1 : 0
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState]) { self.compass.alpha = shown } completion: { _ in self.updateObstacles() }
+        updateObstacles()
+    }
+
+    private func faceNorth() {
+        guard let next = map.camera.copy() as? MKMapCamera else { return }
+        next.heading = 0
+        ownMove = CACurrentMediaTime()
+        map.setCamera(next, animated: true)
+    }
+
+    // MARK: Where the user is
+
+    /// Position and compass heading go to the layer, which draws the dot and its beam.
+    private func startLocation() {
+        #if DEBUG
+        // DMAPS_ME=lat,lng,heading[,meters]: a made-up position and heading, for screenshots.
+        if let v = ProcessInfo.processInfo.environment["DMAPS_ME"]?.split(separator: ",").compactMap({ Double($0) }), v.count >= 3 {
+            placeLayer.setMe(CLLocationCoordinate2D(latitude: v[0], longitude: v[1]), accuracy: v.count > 3 ? v[3] : 5)
+            placeLayer.setHeading(v[2], accuracy: 15)
+            return
+        }
+        #endif
+        guard location.authorizationStatus == .authorizedWhenInUse || location.authorizationStatus == .authorizedAlways else {
+            return placeLayer.setMe(nil)
+        }
+        location.desiredAccuracy = kCLLocationAccuracyBest
+        location.distanceFilter = 1
+        location.headingFilter = 1
+        location.startUpdatingLocation()
+        if CLLocationManager.headingAvailable() { location.startUpdatingHeading() }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let l = locations.last, l.horizontalAccuracy >= 0 else { return }
+        placeLayer.setMe(l.coordinate, accuracy: l.horizontalAccuracy)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading h: CLHeading) {
+        guard h.headingAccuracy >= 0 else { return placeLayer.setHeading(nil) }
+        placeLayer.setHeading(h.trueHeading >= 0 ? h.trueHeading : h.magneticHeading, accuracy: h.headingAccuracy)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        startLocation()
         guard !PlacesAPI.isDemo, manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways,
               query == nil, let c = manager.location?.coordinate else { return }
         map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 700, longitudinalMeters: 700), animated: false)
@@ -626,7 +729,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// Straight-line walking time, for list rows ("6 min walk").
     func walkText(to place: Place) -> String? {
-        guard let here = map.userLocation.location ?? (PlacesAPI.isDemo ? CLLocation(latitude: DemoPlaces.center.latitude, longitude: DemoPlaces.center.longitude) : nil) else { return nil }
+        guard let here = location.location ?? (PlacesAPI.isDemo ? CLLocation(latitude: DemoPlaces.center.latitude, longitude: DemoPlaces.center.longitude) : nil) else { return nil }
         let meters = here.distance(from: CLLocation(latitude: place.latitude, longitude: place.longitude)) * 1.25
         let minutes = max(1, Int((meters / 80).rounded()))
         return minutes > 60 ? String(format: "%.1f mi", meters / 1609) : "\(minutes) min walk"
