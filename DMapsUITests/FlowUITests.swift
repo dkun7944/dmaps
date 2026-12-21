@@ -42,10 +42,10 @@ final class FlowUITests: XCTestCase {
         at(0.5, 0.12).press(forDuration: 0.05, thenDragTo: at(0.5, 0.5), withVelocity: XCUIGestureVelocity(900), thenHoldForDuration: 0)
         pause(1.2)
         app.buttons["Close"].firstMatch.tap(); pause(2.0)
-        // Search again from the bar (it still says "coffee": cleared with the field's own button),
-        // a different word, then clear with the X.
+        // The X closed the search too: the bar is empty again and the results' pins are gone.
+        XCTAssertEqual(app.textFields.firstMatch.value as? String, app.textFields.firstMatch.placeholderValue)
+        // Search again from the bar, a different word, then clear with the X.
         bar.tap(); pause(1.0)
-        app.buttons["Clear text"].firstMatch.tap(); pause(0.8)
         app.typeText("pizza"); pause(2.5)
         app.typeText("\n"); pause(2.0)
         app.buttons["Cancel"].firstMatch.tap(); pause(2.0)

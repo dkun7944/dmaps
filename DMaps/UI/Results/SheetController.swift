@@ -165,7 +165,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         } completion: { _ in done() }
     }
 
-    /// Back to the search bar: home screen, collapsed. The page fades away and home fades in after it
+    /// Back to the search bar: home screen, collapsed, and any search over (the X on a place opened
+    /// from the results closes the search too; Back is the way to the results). The page fades away and home fades in after it
     /// while the sheet drops. (Sliding sideways while dropping was two movements fighting, and a plain
     /// cross-fade showed both screens' text on top of each other.)
     func close(velocity: CGFloat = 0) {
@@ -175,6 +176,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             // sheet shrinks into the bar.
             UIView.performWithoutAnimation {
                 nav.popToRootViewController(animated: false)
+                home.endSearch()
                 nav.view.layoutIfNeeded()
             }
             move(to: .peek, velocity: velocity)

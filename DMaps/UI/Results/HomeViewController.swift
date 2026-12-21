@@ -312,6 +312,18 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         sheet?.setDetent(.peek)
     }
 
+    /// A place opened from the results was closed with its X: the search goes with it.
+    func endSearch() {
+        guard hasSearch else { return }
+        field.text = nil
+        searchState = nil
+        searchedQuery = nil
+        liveTask?.cancel()
+        rebuild(fading: false)
+        setCancelShown(false)
+        sheet?.onReturnHome?()
+    }
+
     /// Focus: Cancel comes in and the glass and placeholder slide from the middle to the left, together.
     private func setCancelShown(_ shown: Bool) {
         closeShown = shown
