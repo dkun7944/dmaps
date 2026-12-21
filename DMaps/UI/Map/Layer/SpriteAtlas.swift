@@ -93,47 +93,50 @@ enum Sprites {
     private static let shadowPad: CGFloat = 4
 
     /// Our pin: top-lit neutral gradient, 2pt ring (white on the light map, deep navy on the dark one).
-    static func chip(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool) -> SpriteAtlas.Entry? {
+    /// `closed`: solid still, but in colors most of the way to the map's own, with the emoji faint: it
+    /// reads as faded without the map showing through it.
+    static func chip(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool = false) -> SpriteAtlas.Entry? {
+        let warm = warm && closed
         let d = chipSize, pad = shadowPad, side = d + pad * 2
-        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)", size: CGSize(width: side, height: side),
+        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)|\(warm)", size: CGSize(width: side, height: side),
                             anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
             let outer = CGRect(x: pad, y: pad, width: d, height: d)
-            ctx.setAlpha(closed ? 0.5 : 1)
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 3, color: UIColor(white: 0, alpha: dark ? 0.45 : 0.3).cgColor)
-            ctx.setFillColor(ring(dark).cgColor)
+            ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 3, color: UIColor(white: 0, alpha: (dark ? 0.45 : 0.3) * (closed ? 0.4 : 1)).cgColor)
+            ctx.setFillColor(ring(dark, closed, warm).cgColor)
             ctx.fillEllipse(in: outer)
             ctx.setShadow(offset: .zero, blur: 0, color: nil)
-            gradient(in: outer.insetBy(dx: 2, dy: 2), colors: neutral(dark), ctx: ctx)
+            gradient(in: outer.insetBy(dx: 2, dy: 2), colors: neutral(dark, closed, warm), ctx: ctx)
+            ctx.setAlpha(closed ? fadedEmoji : 1)
             drawEmoji(emoji, size: 10.5, center: CGPoint(x: side / 2, y: side / 2))
-            ctx.endTransparencyLayer()
         }
     }
 
-    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool) -> Bool { atlas.has("balloon|\(emoji)|\(dark)") }
+    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)") }
 
     /// Selected: Apple's balloon shape in the same neutral gradient and ring, tip on the place.
-    static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool) -> SpriteAtlas.Entry? {
+    static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool) -> SpriteAtlas.Entry? {
+        let warm = warm && closed
         let h = balloonHead, tip = balloonTip, pad: CGFloat = 6
         let size = CGSize(width: h + pad * 2, height: h + tip + pad * 2)
-        return atlas.sprite("balloon|\(emoji)|\(dark)", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
+        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
             ctx.translateBy(x: pad, y: pad)
             let path = balloonPath(head: h, tip: tip)
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 6, color: UIColor(white: 0, alpha: 0.35).cgColor)
+            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 6, color: UIColor(white: 0, alpha: closed ? 0.15 : 0.35).cgColor)
             ctx.addPath(path)
-            ctx.setFillColor(ring(dark).cgColor)
+            ctx.setFillColor(ring(dark, closed, warm).cgColor)
             ctx.fillPath()
             ctx.restoreGState()
             ctx.saveGState()
             ctx.addPath(path)
             ctx.clip()
-            gradient(in: CGRect(x: 0, y: 0, width: h, height: h + tip), colors: neutral(dark), ctx: ctx, circle: false)
+            gradient(in: CGRect(x: 0, y: 0, width: h, height: h + tip), colors: neutral(dark, closed, warm), ctx: ctx, circle: false)
             ctx.restoreGState()
             ctx.addPath(path)
-            ctx.setStrokeColor(ring(dark).cgColor)
+            ctx.setStrokeColor(ring(dark, closed, warm).cgColor)
             ctx.setLineWidth(2)
             ctx.strokePath()
+            ctx.setAlpha(closed ? fadedEmoji : 1)
             drawEmoji(emoji, size: 18, center: CGPoint(x: h / 2, y: h / 2))
         }
     }
@@ -204,13 +207,34 @@ enum Sprites {
 
     // MARK: Pieces
 
-    private static func ring(_ dark: Bool) -> UIColor {
-        dark ? UIColor(red: 0.09, green: 0.11, blue: 0.16, alpha: 1) : .white
+    /// How far a closed place's colors go toward the map's, and how faint its emoji is.
+    private static let faded: CGFloat = 0.55
+    private static let fadedEmoji: CGFloat = 0.45
+
+    /// The map's ground as it looks on screen, measured: the blue-gray of the plain map, or the
+    /// olive of the Saved one (`warm`).
+    private static func ground(_ dark: Bool, _ warm: Bool) -> UIColor {
+        guard dark else { return haloColor(false) }
+        return warm ? UIColor(red: 0.20, green: 0.23, blue: 0.20, alpha: 1) : UIColor(red: 0.17, green: 0.21, blue: 0.30, alpha: 1)
     }
 
-    private static func neutral(_ dark: Bool) -> [UIColor] {
-        dark ? [UIColor(red: 0.27, green: 0.28, blue: 0.31, alpha: 1), UIColor(red: 0.11, green: 0.115, blue: 0.13, alpha: 1)]
-             : [.white, UIColor(red: 0.90, green: 0.90, blue: 0.92, alpha: 1)]
+    private static func toMap(_ c: UIColor, _ dark: Bool, _ warm: Bool) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        var mr: CGFloat = 0, mg: CGFloat = 0, mb: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        ground(dark, warm).getRed(&mr, green: &mg, blue: &mb, alpha: &a)
+        return UIColor(red: r + (mr - r) * faded, green: g + (mg - g) * faded, blue: b + (mb - b) * faded, alpha: 1)
+    }
+
+    private static func ring(_ dark: Bool, _ closed: Bool = false, _ warm: Bool = false) -> UIColor {
+        let c = dark ? UIColor(red: 0.09, green: 0.11, blue: 0.16, alpha: 1) : .white
+        return closed ? toMap(c, dark, warm) : c
+    }
+
+    private static func neutral(_ dark: Bool, _ closed: Bool = false, _ warm: Bool = false) -> [UIColor] {
+        let c = dark ? [UIColor(red: 0.27, green: 0.28, blue: 0.31, alpha: 1), UIColor(red: 0.11, green: 0.115, blue: 0.13, alpha: 1)]
+                     : [.white, UIColor(red: 0.90, green: 0.90, blue: 0.92, alpha: 1)]
+        return closed ? c.map { toMap($0, dark, warm) } : c
     }
 
     /// A top-to-bottom gradient, clipped to a circle unless the caller has already clipped.

@@ -89,6 +89,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         map.isRotateEnabled = false
         map.isPitchEnabled = false
         tint.setWarm(savedOn, animated: false)
+        placeLayer.warm = savedOn
         addChild(mapHost)
         view.addSubview(mapHost.view)
         mapHost.view.pinEdges(to: view)
@@ -227,7 +228,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// A saved list (or all saved places) in the sheet, and only its pins on the map.
     func showSaved(list: String?) {
-        if !savedOn { savedOn = true; tint.setWarm(true, animated: true); updateSavedButton(); refreshApplePOIs() }
+        if !savedOn { savedOn = true; tint.setWarm(true, animated: true); placeLayer.warm = true; updateSavedButton(); refreshApplePOIs() }
         searchTask?.cancel()
         query = nil
         results = []
@@ -349,6 +350,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private func toggleSaved() {
         savedOn.toggle()
         tint.setWarm(savedOn, animated: true)
+        placeLayer.warm = savedOn
         updateSavedButton()
         reloadPins()
         refreshApplePOIs()
@@ -374,10 +376,12 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         })]
     }
 
-    /// Tinted while anything is filtered out.
+    /// A filled icon while anything is filtered out (never a color).
     private func updateKindButton() {
         guard let b = kindButton, var c = b.configuration else { return }
-        c.baseForegroundColor = PlaceKind.hidden.isEmpty ? Theme.Color.textPrimary : Theme.Color.accent
+        c.image = Theme.symbol(PlaceKind.hidden.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill",
+                               size: PlaceKind.hidden.isEmpty ? 16 : 20, weight: .medium)
+        c.baseForegroundColor = Theme.Color.textPrimary
         b.configuration = c
     }
 

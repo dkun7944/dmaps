@@ -86,6 +86,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     private var appleClosed: Set<String> = []
     private var selected: Mark?
     var selectedKey: String? { selected?.key }
+    /// The map is in its Saved colors: closed places fade toward those.
+    var warm = false { didSet { if warm != oldValue { redraw() } } }
     private var items: [Item] = []
     private var itemsDirty = true
     /// The scale (screen points per map point) the last frame was drawn at: a different one now means zooming.
@@ -429,8 +431,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                      alpha: alpha * Float(1 - smooth(0.3, 0.55, p)))
             }
             // The balloon not before the pin is nearly on its head: lower down, the head would show over the pin's top.
-            // (A closed place's round pin is drawn faint already; its balloon is made so here.)
-            if p > 0.12 { emit(b, at: pt, scale: s, alpha: alpha * Float(smooth(0.12, 0.3, p)) * (faint ? 0.5 : 1)) }
+            if p > 0.12 { emit(b, at: pt, scale: s, alpha: alpha * Float(smooth(0.12, 0.3, p)) ) }
         }
         /// A name's sprite, drawn at an offset from its place.
         func name(_ item: Item, side: NSTextAlignment, color: UIColor, colorKey: String) -> SpriteAtlas.Entry? {
@@ -488,7 +489,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         }
         var plans = [Plan](repeating: Plan(), count: items.count)
         let head = Sprites.balloonHead, tip = Sprites.balloonTip, halo = Sprites.halo
-        var onScreen: [String] = []   // the emoji of every pin in view
+        var onScreen: [(emoji: String, closed: Bool)] = []   // the look of every pin in view
         for i in order {
             let item = items[i], pt = points[i]
             let look: Look
@@ -496,12 +497,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             plans[i].look = look
             if item.leaving { continue }
             let picked = item.key == chosen
-            guard let chipSprite = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed) else { continue }
-            let balloon = picked || look.pop > 0.001 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark) : nil
+            guard let chipSprite = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) else { continue }
+            let balloon = picked || look.pop > 0.001 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) : nil
             if picked, balloon == nil { continue }
             plans[i].chip = chipSprite
             plans[i].balloon = balloon
-            if bounds.contains(pt), !onScreen.contains(item.emoji) { onScreen.append(item.emoji) }
+            if bounds.contains(pt), !onScreen.contains(where: { $0.emoji == item.emoji && $0.closed == item.closed }) { onScreen.append((item.emoji, item.closed)) }
             // The box it claims: the balloon when selected, the round pin otherwise.
             plans[i].iconBox = picked ? CGRect(x: pt.x - head / 2, y: pt.y - head - tip, width: head, height: head + tip)
                                       : CGRect(x: pt.x - chip / 2, y: pt.y - chip / 2, width: chip, height: chip)
@@ -617,8 +618,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 ease(&look.alpha, to: 0)
                 ease(&look.name, to: 0)
                 if look.alpha <= 0.01 { leavingDone = true; continue }
-                if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed) {
-                    emitPin(chip: c, balloon: look.pop > 0.02 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark) : nil,
+                if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) {
+                    emitPin(chip: c, balloon: look.pop > 0.02 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) : nil,
                             at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha, faint: item.closed)
                 }
                 if let side = look.side, look.name > 0.01, let l = name(item, side: side, color: look.color, colorKey: look.colorKey) {
@@ -719,8 +720,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // The balloon a pin turns into when it's tapped is drawn ahead of the tap, one a frame while
         // nothing else is going on. (It's a few milliseconds of drawing, and it used to fall in the
         // frame of the tap, on top of everything that opens the place.)
-        if !animating, let emoji = onScreen.first(where: { !Sprites.hasBalloon(atlas, emoji: $0, dark: dark) }) {
-            _ = Sprites.balloon(atlas, emoji: emoji, dark: dark)
+        if !animating, let next = onScreen.first(where: { !Sprites.hasBalloon(atlas, emoji: $0.emoji, dark: dark, closed: $0.closed, warm: warm) }) {
+            _ = Sprites.balloon(atlas, emoji: next.emoji, dark: dark, closed: next.closed, warm: warm)
             animating = true
         }
 
