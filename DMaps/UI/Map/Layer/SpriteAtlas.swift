@@ -329,12 +329,12 @@ enum Sprites {
     }
 
     private static func ring(_ dark: Bool, _ closed: Bool = false, _ warm: Bool = false) -> UIColor {
-        let c = dark ? UIColor(red: 0.09, green: 0.11, blue: 0.16, alpha: 1) : .white
+        let c = dark ? UIColor(red: 0.075, green: 0.10, blue: 0.175, alpha: 1) : .white
         return closed ? toMap(c, dark, warm) : c
     }
 
     private static func neutral(_ dark: Bool, _ closed: Bool = false, _ warm: Bool = false) -> [UIColor] {
-        let c = dark ? [UIColor(red: 0.27, green: 0.28, blue: 0.31, alpha: 1), UIColor(red: 0.11, green: 0.115, blue: 0.13, alpha: 1)]
+        let c = dark ? [UIColor(red: 0.235, green: 0.275, blue: 0.37, alpha: 1), UIColor(red: 0.095, green: 0.115, blue: 0.175, alpha: 1)]
                      : [.white, UIColor(red: 0.90, green: 0.90, blue: 0.92, alpha: 1)]
         return closed ? c.map { toMap($0, dark, warm) } : c
     }
