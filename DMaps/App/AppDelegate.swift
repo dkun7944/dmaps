@@ -23,6 +23,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         #if DEBUG
         let window: UIWindow = DebugWindow(windowScene: scene)
         DebugHUD.shared.install(in: scene)
+        MainSampler.start(clock: DebugHUD.shared.start)
         #else
         let window = UIWindow(windowScene: scene)
         #endif
@@ -45,8 +46,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 #if DEBUG
 /// `DMAPS_SCREEN` opens a screen at launch for screenshots (see scripts/shots.sh):
 /// `map`, `home`, `home:<typed>`, `results:<query>`, `place:<query>` (first result), `saved`, `saved:<list>`,
-/// `photos:<query>`, `focus` (the search field, keyboard up); or moves the map on its own for recordings
-/// (see scripts/record-app.sh): `tour`, `roam`, `zoom`, `pan`, `throttle`.
+/// `photos:<query>`, `details:<query>` (first result, sheet all the way up), `focus` (the search field,
+/// keyboard up); or moves the map on its own for recordings
+/// (see scripts/record-app.sh): `tour` (search, two places, back), `roam`, `zoom`, `pan`, `throttle`.
 enum DebugScreens {
     static func run(_ screen: String?, map: MapViewController) {
         guard let screen, screen != "map" else { return }
@@ -69,6 +71,13 @@ enum DebugScreens {
                             }
                         }
                     }
+                }
+            case "details":
+                // A place opened with the sheet all the way up, to watch its details come in.
+                map.search(arg)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    map.debugHome().sheet?.setDetent(.large)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { map.debugOpenResult(0) }
                 }
             case "saved":
                 map.showSaved(list: arg == "coffee" ? nil : arg)

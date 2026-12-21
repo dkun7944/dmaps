@@ -16,6 +16,12 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     }()
     /// Every place on the map, ours and Apple's, drawn in Metal with no overlaps (MapKit's own are off).
     private(set) lazy var placeLayer = PlaceLayer(map: map)
+    /// A finger is down on the map.
+    private(set) var isTouched = false
+    /// The map is moving (under a finger or on its own) or a pin is visibly changing size. Both are
+    /// drawn on the main thread, so work that holds it up for more than a frame shows as a stutter
+    /// while this is true, and doesn't show a moment later.
+    var isMoving: Bool { isTouched || placeLayer.isMoving }
     private let applePOIs = ApplePOIStore()
     /// Top right, as in Apple Maps: map style above, my location below.
     private let controls = ChromeCapsule(vertical: true)
@@ -90,7 +96,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         tap.delegate = self
         map.addGestureRecognizer(tap)
         let touches = TouchWatcher()
-        touches.onChange = { [weak self] down in self?.placeLayer.touching(down) }
+        touches.onChange = { [weak self] down in
+            self?.isTouched = down
+            self?.placeLayer.touching(down)
+        }
         map.addGestureRecognizer(touches)
         applePOIs.onChange = { [weak self] in self?.refreshApplePOIs() }
         applyStyle()

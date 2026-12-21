@@ -15,7 +15,8 @@ final class DebugHUD {
     private let note = UILabel()
     private var link: CADisplayLink?
     private var dots: [ObjectIdentifier: UIView] = [:]
-    private let start = CACurrentMediaTime()
+    /// What the clock counts from (the main thread's sampler keeps the same time: see MainSampler).
+    let start = CACurrentMediaTime()
     private var last: CFTimeInterval = 0
     private var log: FileHandle?
 

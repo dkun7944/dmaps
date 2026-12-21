@@ -94,6 +94,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     // Per-frame state
     private var lastFrame: CFTimeInterval = 0
     private var wasAnimating = false
+    /// As of the last frame drawn: a pin is growing, shrinking or fading by an amount that can be
+    /// seen, or the map is moving under them. (`wasAnimating` is true for longer: through the end of
+    /// a spring, which runs on well after the eye has lost it, and for work done between movements.)
+    private(set) var isMoving = false
     private var placed: [(key: String, mark: Mark, hit: CGRect)] = []
 
     private var queue: MTLCommandQueue?
@@ -379,12 +383,14 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         var sprites: [SpriteInstance] = []
         var newPlaced: [(key: String, mark: Mark, hit: CGRect)] = []
         var animating = false
+        var moving = false      // by an amount that can be seen (see `isMoving`)
 
         /// Moves a value toward its target, quickly at first; true while it's still moving.
         func ease(_ value: inout Float, to target: Float, rate: Float = 14) {
             guard value != target else { return }
             value += (target - value) * min(1, dt * rate)
             if abs(target - value) < 0.02 { value = target } else { animating = true }
+            if abs(target - value) > 0.1 { moving = true }
         }
         func emit(_ e: SpriteAtlas.Entry, at origin: CGPoint, scale s: CGFloat = 1, alpha: Float) {
             guard alpha > 0.01 else { return }
@@ -477,6 +483,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         }
         var plans = [Plan](repeating: Plan(), count: items.count)
         let head = Sprites.balloonHead, tip = Sprites.balloonTip, halo = Sprites.halo
+        var onScreen: [String] = []   // the emoji of every pin in view
         for i in order {
             let item = items[i], pt = points[i]
             let look: Look
@@ -489,6 +496,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             if picked, balloon == nil { continue }
             plans[i].chip = chipSprite
             plans[i].balloon = balloon
+            if bounds.contains(pt), !onScreen.contains(item.emoji) { onScreen.append(item.emoji) }
             // The box it claims: the balloon when selected, the round pin otherwise.
             plans[i].iconBox = picked ? CGRect(x: pt.x - head / 2, y: pt.y - head - tip, width: head, height: head + tip)
                                       : CGRect(x: pt.x - chip / 2, y: pt.y - chip / 2, width: chip, height: chip)
@@ -645,6 +653,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     left -= h
                 }
                 if abs(look.pop - target) < 0.003, abs(look.popSpeed) < 0.05 { look.pop = target; look.popSpeed = 0 } else { animating = true }
+                // A point of the balloon's height, or half a point a frame.
+                if abs(look.pop - target) > 0.02 || abs(look.popSpeed) > 0.6 { moving = true }
             }
             emitPin(chip: chipSprite, balloon: balloon, at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
 
@@ -676,6 +686,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                             let k = CGFloat(min(1, dt * 16))
                             at = CGPoint(x: look.offset.x + dx * k, y: look.offset.y + dy * k)
                             animating = true
+                            if abs(dx) > 2 || abs(dy) > 2 { moving = true }
                         }
                     } else if was != side || abs(dy) > 4 {
                         // Changing sides: the name fades out where it was while it fades in at its new spot.
@@ -709,6 +720,13 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         lastScale = Double(sx)
         // Sprites that had to wait for the next frame (see SpriteAtlas): there has to be a next frame.
         if atlas.starved { animating = true }
+        // The balloon a pin turns into when it's tapped is drawn ahead of the tap, one a frame while
+        // nothing else is going on. (It's a few milliseconds of drawing, and it used to fall in the
+        // frame of the tap, on top of everything that opens the place.)
+        if !animating, let emoji = onScreen.first(where: { !Sprites.hasBalloon(atlas, emoji: $0, dark: dark) }) {
+            _ = Sprites.balloon(atlas, emoji: emoji, dark: dark)
+            animating = true
+        }
 
         // Front-most last: the list is highest priority first, so draw it reversed.
         sprites.reverse()
@@ -731,6 +749,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Keep asking for frames while anything fades or grows, and until the map's picture has caught
         // up with its camera; otherwise wait to be asked.
         if camera != frameSync.reported { animating = true }
+        isMoving = moving || camera != frameSync.reported
         wasAnimating = animating
         if animationLink.isPaused == animating { animationLink.isPaused = !animating }
     }

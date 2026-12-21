@@ -36,6 +36,13 @@ final class PlaceViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
     }
 
+    /// A page with no place in it yet, made ahead of time (see SheetController.spare): `load` fills it.
+    convenience init(sheet: SheetController) {
+        self.init(place: Place(id: "", name: "", latitude: 0, longitude: 0, photos: [], reviews: []), sheet: sheet)
+        blank = true
+    }
+    private var blank = false
+
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
@@ -99,8 +106,9 @@ final class PlaceViewController: UIViewController {
             : [.button("chevron.left", "Back") { [weak self] in self?.navigationController?.popViewController(animated: true) }]
         bar.set(left: back, right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
 
+        // (A page made ahead of time gets the buttons every place has, and asks for nothing.)
         render()
-        begin()
+        if !blank { begin() }
     }
 
     /// Which place the page is on, counting from the first: an answer that comes back for an
@@ -114,12 +122,38 @@ final class PlaceViewController: UIViewController {
         Task { [weak self] in
             let found = await finding.value
             guard let self, self.turn == turn else { return }
+            await self.stillness()
+            guard self.turn == turn else { return }
             self.finding = nil
             if let found { self.place = found }
             self.lookup = found == nil ? .missing : .none
             self.reveal()
             if found != nil { self.loadDetails() }
         }
+    }
+
+    /// Makes the page another place's while it isn't showing: a page kept from the place before, or
+    /// made ahead of time.
+    func load(_ next: Place, finding: Task<Place?, Never>? = nil) {
+        loadViewIfNeeded()
+        turn += 1
+        self.finding?.cancel()
+        blank = false
+        place = next
+        self.finding = finding
+        lookup = finding == nil ? .none : .pending
+        tappedName = finding == nil ? nil : next.name
+        UIView.performWithoutAnimation {
+            // Whatever the last place left half done is finished.
+            for v in [name, meta, status, photos, details] + actions.arrangedSubviews {
+                v.layer.removeAllAnimations()
+                v.alpha = 1
+            }
+            photos.reset()
+            render()
+            scroll.contentOffset = CGPoint(x: 0, y: -scroll.adjustedContentInset.top)
+        }
+        begin()
     }
 
     /// Turns the page into another place's, where it stands (from one pin to the next). What was
@@ -129,7 +163,15 @@ final class PlaceViewController: UIViewController {
         loadViewIfNeeded()
         turn += 1
         self.finding?.cancel()
-        let old = scroll.snapshotView(afterScreenUpdates: false)
+        // The picture is the render server's own: a transition on the layer, from what's on screen to
+        // the new page with everything new still hidden. (A snapshot view asks the server for the
+        // picture and holds the main thread until it has answered: 10 ms on a phone, in the frame of
+        // the tap, while the pin waits to lift.)
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.1
+        fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        scroll.layer.add(fade, forKey: "swap")
         var before: [ObjectIdentifier: CGRect] = [:]
         for b in actions.arrangedSubviews { before[ObjectIdentifier(b)] = b.convert(b.bounds, to: view) }
         place = next
@@ -141,12 +183,6 @@ final class PlaceViewController: UIViewController {
             render()
             scroll.contentOffset = CGPoint(x: 0, y: -scroll.adjustedContentInset.top)
             view.layoutIfNeeded()
-        }
-        if let old {
-            old.frame = scroll.frame
-            old.isUserInteractionEnabled = false
-            view.insertSubview(old, aboveSubview: scroll)
-            UIView.animate(withDuration: 0.1, delay: 0, options: .curveEaseIn) { old.alpha = 0 } completion: { _ in old.removeFromSuperview() }
         }
         var fresh: [UIView] = [name, meta, status, photos, details]
         for b in actions.arrangedSubviews {
@@ -162,14 +198,15 @@ final class PlaceViewController: UIViewController {
     /// The lookup ended: everything new fades in under the name, which stays where it is. (Nothing
     /// that was already showing moves, and the page is laid out before any of it shows.)
     private func reveal() {
-        // "Looking it up…" fades away rather than blinking off.
-        let note = status.snapshotView(afterScreenUpdates: false)
+        // "Looking it up…" fades away rather than blinking off: a copy of the line, left where it was.
+        let note = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary, lines: 0)
+        note.attributedText = status.attributedText
         let at = status.frame
         UIView.performWithoutAnimation {
             render()
             view.layoutIfNeeded()
         }
-        if let note, let parent = status.superview {
+        if let parent = status.superview {
             note.frame = at
             parent.addSubview(note)
             UIView.animate(withDuration: 0.12, delay: 0, options: .curveEaseIn) { note.alpha = 0 } completion: { _ in note.removeFromSuperview() }
@@ -181,6 +218,19 @@ final class PlaceViewController: UIViewController {
         }
     }
 
+    /// Waits until the map has finished gliding to the place and its pin has grown, for half a second
+    /// at most. Putting what arrived into the page takes a frame and a half of the main thread (25 ms
+    /// on a phone), and the map and the pins are drawn on that thread: in the middle of a glide that's
+    /// a stutter, a moment later it isn't seen. (The page sliding in and the sheet rising aren't waited
+    /// for: those are played by the system, off the main thread.)
+    private func stillness() async {
+        let began = CACurrentMediaTime()
+        while let map = sheet?.mapController, map.isMoving, CACurrentMediaTime() - began < 0.5 {
+            try? await Task.sleep(nanoseconds: 16_000_000)
+        }
+        debugMark("held \(Int((CACurrentMediaTime() - began) * 1000)) ms")
+    }
+
     /// Details add what a search leaves out (reviews, hours, phone…).
     private func loadDetails() {
         let turn = self.turn
@@ -188,6 +238,8 @@ final class PlaceViewController: UIViewController {
             guard let self else { return }
             do {
                 let full = try await PlacesAPI.details(self.place)
+                guard self.turn == turn else { return }
+                await self.stillness()
                 guard self.turn == turn, full != self.place else { return }
                 self.place = full
                 Favorites.shared.refresh(full)
@@ -334,7 +386,11 @@ final class PlaceViewController: UIViewController {
         wanted.append(("footer:" + credit, { [unowned self] in self.footer(credit) }))
 
         let old = blocks
-        let moving = animated && view.window != nil && !old.isEmpty
+        // Only what can be seen is worth moving: with the sheet half way up the details are below
+        // the bottom of the screen, and are simply put in.
+        let window = view.window
+        func onScreen(_ r: CGRect) -> Bool { window.map { details.convert(r, to: nil).intersects($0.bounds) } ?? false }
+        let moving = animated && !old.isEmpty && onScreen(details.bounds)
         if !moving {
             ghosts.forEach { $0.removeFromSuperview() }
             ghosts = []
@@ -349,17 +405,22 @@ final class PlaceViewController: UIViewController {
         var have: [String: UIView] = [:]
         for b in old {
             have[b.key] = b.view
-            guard moving else { continue }
-            was[ObjectIdentifier(b.view)] = b.view.frame
-            if !keep.contains(b.key), let shot = b.view.snapshotView(afterScreenUpdates: false) {
-                shot.frame = b.view.frame
-                leaving.append(shot)
-            }
+            if moving { was[ObjectIdentifier(b.view)] = b.view.frame }
         }
         UIView.performWithoutAnimation {
             for b in old {
                 details.removeArrangedSubview(b.view)
-                if !keep.contains(b.key) { b.view.removeFromSuperview() }
+                guard !keep.contains(b.key) else { continue }
+                if moving, let at = was[ObjectIdentifier(b.view)] {
+                    // On its way out: the block itself stays where it stood, out of the stack's hands,
+                    // and fades away there. (No snapshot views here: each asks the render server for a
+                    // picture and holds the main thread until it comes, 10 ms on a phone.)
+                    b.view.translatesAutoresizingMaskIntoConstraints = true
+                    b.view.frame = at
+                    leaving.append(b.view)
+                } else {
+                    b.view.removeFromSuperview()
+                }
             }
             blocks = wanted.map { ($0.key, have[$0.key] ?? $0.make()) }
             for b in blocks {
@@ -386,7 +447,8 @@ final class PlaceViewController: UIViewController {
                 sliding.append(b.view)
                 carried = -dy
             } else {
-                if let shot = b.view.snapshotView(afterScreenUpdates: false) {
+                if onScreen(from) {
+                    let shot = Self.picture(of: b.view)
                     shot.frame = from
                     leaving.append(shot)
                     drifting.append((shot, carried))
@@ -411,6 +473,12 @@ final class PlaceViewController: UIViewController {
         UIView.animate(withDuration: 0.22, delay: sliding.isEmpty ? 0.04 : 0.13, options: [.curveEaseOut, .allowUserInteraction]) {
             fresh.forEach { $0.alpha = 1 }
         }
+    }
+
+    /// A picture of a block as it looks now, drawn here from its layers.
+    private static func picture(of v: UIView) -> UIView {
+        let renderer = UIGraphicsImageRenderer(bounds: v.bounds, format: UIGraphicsImageRendererFormat(for: v.traitCollection))
+        return UIImageView(image: renderer.image { v.layer.render(in: $0.cgContext) })
     }
 
     // MARK: Actions

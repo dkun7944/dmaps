@@ -67,8 +67,17 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             container.bottomAnchor.constraint(equalTo: map.view.bottomAnchor, constant: -Self.inset),
             topConstraint,
         ])
+        container.contentFloor = { [weak self] in self?.contentFloor ?? .zero }
+        setOpenness(0)
         map.view.layoutIfNeeded()
         move(to: .peek, velocity: 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.prepareSpare() }
+    }
+
+    /// The size of what's in the sheet at the middle stop: it's never smaller (see SheetView.contentFloor).
+    private var contentFloor: CGSize {
+        guard let host = map?.view else { return .zero }
+        return CGSize(width: host.bounds.width - Self.inset * 2, height: host.bounds.height - Self.inset - top(for: .medium))
     }
 
     /// Search results show on home, under the search bar: back to it, at half height so the pins show.
@@ -134,12 +143,48 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             if detent == .peek { setDetent(.medium) }
             return
         }
-        let vc = PlaceViewController(place: place, sheet: self, finding: finding)
+        let vc = page()
+        vc.load(place, finding: finding)
+        spare = vc
         if detent == .peek {
             rise { self.nav.pushViewController(vc, animated: false) }
         } else {
             nav.pushViewController(vc, animated: true)
         }
+    }
+
+    /// The place page: one is made ahead of time and then used for every place, each one closed
+    /// becoming the next one's. (Building a page takes 15 ms on a phone, and that fell in the frame of
+    /// the tap that opens the place, before anything could move.)
+    private var spare: PlaceViewController?
+
+    /// A page to open a place in: the kept one, unless it's still on its way off the screen.
+    private func page() -> PlaceViewController {
+        if let spare, !nav.viewControllers.contains(spare), spare.viewIfLoaded?.superview == nil { return spare }
+        return PlaceViewController(sheet: self)
+    }
+
+    /// Makes the first page while nothing is going on: built, and laid out at the size it will have.
+    /// (Keeping it in the window between places as well was tried: on a phone it opens no sooner.)
+    private func prepareSpare() {
+        guard spare == nil else { return }
+        // Not under a finger or in the middle of a move: it takes a frame or two.
+        guard isStill else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.prepareSpare() }
+            return
+        }
+        let vc = PlaceViewController(sheet: self)
+        vc.view.frame = CGRect(origin: .zero, size: contentFloor)
+        vc.view.layoutIfNeeded()
+        spare = vc
+    }
+
+    /// Nothing on the screen is moving: no page is sliding in or out, the sheet is at a stop, and the
+    /// map is at rest under no finger with no pin changing size.
+    var isStill: Bool {
+        if nav.transitionCoordinator != nil { return false }
+        if mover?.isRunning == true || widener?.isRunning == true { return false }
+        return !(map?.isMoving ?? false)
     }
 
     /// Up from the bar with a new screen in the sheet. The sheet takes its new size first and the
@@ -159,17 +204,16 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// Changes what's in the sheet without a slide: what was showing fades away, and what `change`
     /// put there fades in after it.
     private func fadeThrough(_ change: () -> Void) {
-        let old = nav.view.snapshotView(afterScreenUpdates: false)
-        if let old {
-            // Kept centered as the sheet's width changes under it.
-            old.frame = container.content.bounds
-            old.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin]
-            old.isUserInteractionEnabled = false
-            container.content.addSubview(old)
-        }
+        // The picture of what was showing is the render server's own (a transition on the layer, from
+        // what's on screen to nothing). Asking for one here, as a snapshot view, holds the main thread
+        // until the server has answered: 10 ms on a phone, in the frame of the tap.
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.1
+        fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        container.content.layer.add(fade, forKey: "fadeThrough")
         change()
         nav.view.alpha = 0
-        UIView.animate(withDuration: 0.1, delay: 0, options: .curveEaseIn) { old?.alpha = 0 } completion: { _ in old?.removeFromSuperview() }
         UIView.animate(withDuration: 0.16, delay: 0.08, options: [.curveEaseOut, .allowUserInteraction]) { self.nav.view.alpha = 1 }
     }
 
@@ -219,7 +263,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         let side = collapsedSide + (Self.inset - collapsedSide) * p
         leading.constant = side
         trailing.constant = -side
-        home.setOpenness(p)
+        home.setOpenness(p, side: side - Self.inset)
     }
     private var shownOpenness: CGFloat = 0
 
@@ -233,6 +277,9 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         let carried = halt()
         let speed = velocity != 0 ? velocity : carried
         let from = topConstraint.constant, target = top(for: d)
+        // Going down, what's inside keeps its height until the sheet has got there.
+        let inside = container.content.bounds.height
+        container.heldHeight = inside > max(host.bounds.height - Self.inset - target, contentFloor.height) + 0.5 ? inside : 0
         var m = Motion(began: CACurrentMediaTime(), fromTop: from, toTop: target, fromOpen: shownOpenness, toOpen: shownOpenness)
 
         // The width (and the search bar's insets that go with it) moves on its own, quicker than the
@@ -266,6 +313,12 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
                                               initialVelocity: CGVector(dx: m.kick, dy: m.kick))
         let anim = UIViewPropertyAnimator(duration: 0, timingParameters: spring)
         anim.addAnimations { host.layoutIfNeeded() }
+        anim.addCompletion { [weak self, weak anim] _ in
+            guard let self, self.mover === anim, self.container.heldHeight > 0 else { return }
+            self.container.heldHeight = 0
+            self.container.setNeedsLayout()
+            UIView.performWithoutAnimation { host.layoutIfNeeded() }
+        }
         anim.startAnimation()
         mover = anim
         motion = m
@@ -302,6 +355,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         topConstraint.constant = shown.minY
         let room = collapsedSide - Self.inset
         setOpenness(room > 0 ? max(0, min(1, (collapsedSide - shown.minX) / room)) : openness)
+        container.heldHeight = 0
+        container.setNeedsLayout()
         host.layoutIfNeeded()
         return speed
     }
@@ -474,6 +529,15 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
 /// opened and closed as a hard-edged rectangle.)
 final class SheetView: UIView {
     let content = UIView()
+    /// What's inside keeps one size however the sheet is cut: this wide (the open sheet's width) and
+    /// at least this tall (its height at the middle stop). The sheet is a window onto it. Collapsed, it
+    /// shows the search bar at the top of it; opening and closing move the window, and nothing inside
+    /// is laid out again. (Sized to the sheet, the whole list was laid out twice in every move, once
+    /// for the new width and once for the new height: 25 ms on a phone, in the frame of the tap.)
+    var contentFloor: () -> CGSize = { .zero }
+    /// While a move takes the sheet down, what's inside keeps the height it had and the window closes
+    /// over it. (Cut to the new height at the start, the rows still in view below it were gone at once.)
+    var heldHeight: CGFloat = 0
     private let frost = Chrome.blur()
     private let lower = UIView()
     private let upper = UIView()
@@ -522,7 +586,10 @@ final class SheetView: UIView {
         upper.frame = b
         upper.layer.cornerRadius = top
         frost.frame = b
-        content.frame = b
+        // Centered: as the sheet widens around it, it stays where it is on the screen.
+        let floor = contentFloor()
+        let width = max(b.width, floor.width)
+        content.frame = CGRect(x: (b.width - width) / 2, y: 0, width: width, height: max(b.height, floor.height, heldHeight))
         grabber.frame = CGRect(x: (b.width - 36) / 2, y: 6, width: 36, height: 5)
         grabber.alpha = open
 

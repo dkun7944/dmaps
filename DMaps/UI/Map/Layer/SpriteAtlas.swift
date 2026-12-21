@@ -43,6 +43,8 @@ final class SpriteAtlas {
         x = 0; y = 0; rowHeight = 0
     }
 
+    func has(_ key: String) -> Bool { entries[key] != nil }
+
     /// The sprite for `key`, drawing it first if it isn't in the atlas yet.
     func sprite(_ key: String, size: CGSize, anchor: CGPoint, draw: (CGContext) -> Void) -> Entry? {
         if let e = entries[key] { return e }
@@ -107,6 +109,8 @@ enum Sprites {
             ctx.endTransparencyLayer()
         }
     }
+
+    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool) -> Bool { atlas.has("balloon|\(emoji)|\(dark)") }
 
     /// Selected: Apple's balloon shape in the same neutral gradient and ring, tip on the place.
     static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool) -> SpriteAtlas.Entry? {

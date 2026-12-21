@@ -65,10 +65,20 @@ clock.
 | `scripts/record-app.sh <outdir> <seconds> DMAPS_SCREEN=zoom` | Screen recording of the app moving its own map (`zoom`, `pan`, `roam`, `tour`) |
 | `scripts/cut.sh <outdir> clock [seconds]` | Writes `clock.png`: what the app's clock reads that many seconds into the recording (20 if not given). The offset below is those seconds minus that reading. Read it near the stretch you want: the offset is not the same all the way through a recording (it has moved by almost a second within one) |
 | `scripts/cut.sh <outdir> <offset> <name> <from ms> <to ms>` | Contact sheets of every frame in a stretch of a recording, by the clock in the frames, to look at an animation frame by frame (`--every 2` or `--fps 30` for longer stretches, `--crop x:y:w:h` for a close-up) |
-| `scripts/profile-flow.sh <Class/test> <outdir>` | Time Profiler trace of a flow, exported as `tp.xml` |
+| `scripts/profile-flow.sh <Class/test> <outdir>` | Time Profiler trace of a flow in the simulator, exported as `tp.xml` |
+| `scripts/stacks.sh <outdir> <seconds \| Class/test> [DMAPS_SCREEN=tour …]` | Runs the app with its own main-thread sampler on (`DMAPS_STACKS=1`) and brings back what it caught: on the phone with `DEV=<CoreDevice id>` set, otherwise in the simulator |
+| `scripts/stacks.py <outdir>` | Where the main thread was busy for 12 ms or more, beside the marks of the hitch log. `--tree <from ms> <to ms>` gives the call tree for a stretch |
 
 The recordings are only good read from their start, which is what `cut.sh` does. A seek into one (`ffmpeg -ss`
 before `-i`) comes back with frames missing or out of order wherever the screen was moving.
+
+The sampler (`DMaps/Debug/MainSampler.swift`) is there because Instruments could not hold a recording
+from the phone (Xcode 26.3 with iOS 27.2: the device drops out after a second). A thread in the app
+stops the main thread a thousand times a second and writes down its call stack. Unlike a CPU profile it
+also catches the main thread waiting on something else (a screenshot from the render server, a frame
+of the map), which on the phone is a good part of every stall. It costs about a fifth more time in
+the busy stretches, so compare runs with it on, and read the hitch log of a run without it for the
+real lengths.
 
 ## Not yet
 

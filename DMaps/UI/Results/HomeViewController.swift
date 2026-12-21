@@ -14,6 +14,9 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     /// grabber); collapsed it's `collapsedPad` all round. Between, it follows the sheet.
     static let openPad: CGFloat = 16
     private var openness: CGFloat = 0
+    /// How far in from this screen's sides the collapsed bar's ends are. (The screen keeps the open
+    /// sheet's width; collapsed, the sheet is a narrower window onto the middle of it.)
+    private var side: CGFloat = 0
     private var closeShown = false
     static let fieldHeight: CGFloat = 48
     static var collapsedHeight: CGFloat { collapsedPad * 2 + fieldHeight }
@@ -160,14 +163,18 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
             MainActor.assumeIsolated { self?.rebuild() }
         }
         rebuild()
+        setOpenness(openness, side: side)
     }
 
-    /// 0 collapsed … 1 open: the field's fill fades in and it moves down to clear the grabber.
-    func setOpenness(_ p: CGFloat) {
+    /// 0 collapsed … 1 open: the field's fill fades in and it moves down to clear the grabber, and the
+    /// list under it shows. `side`: how far in from this screen's sides the sheet's edges are just now.
+    func setOpenness(_ p: CGFloat, side: CGFloat) {
+        openness = p
+        self.side = side
         guard isViewLoaded else { return }
         fieldBox.backgroundColor = p <= 0.01 ? .clear : fieldFill.resolvedColor(with: traitCollection).withAlphaComponent(
             fieldFill.resolvedColor(with: traitCollection).cgColor.alpha * p)
-        openness = p
+        table.alpha = p
         applyInsets()
     }
 
@@ -176,9 +183,9 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     private func applyInsets() {
         let edge = Self.collapsedPad + (Self.openPad - Self.collapsedPad) * openness
         fieldTop.constant = edge
-        fieldLeading.constant = edge
-        cancelTrailing.constant = -edge
-        fieldTrailing.constant = -(edge + (closeShown ? Self.fieldHeight + Self.closeGap : 0))
+        fieldLeading.constant = side + edge
+        cancelTrailing.constant = -(side + edge)
+        fieldTrailing.constant = -(side + edge + (closeShown ? Self.fieldHeight + Self.closeGap : 0))
     }
 
     // MARK: Typing

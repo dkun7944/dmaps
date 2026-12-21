@@ -10,13 +10,14 @@ import UIKit
 /// - Opening a place adds reviews, summary, phone and website ("Enterprise + Atmosphere" Place Details).
 /// - Each photo shown is one Place Photos call. Photos are cached on disk, so a place you reopen is free.
 enum PlacesAPI {
-    static var apiKey: String? {
+    static let apiKey: String? = {
         let k = (Bundle.main.object(forInfoDictionaryKey: "GooglePlacesAPIKey") as? String)?.trimmingCharacters(in: .whitespaces)
         return (k?.isEmpty ?? true) ? nil : k
-    }
+    }()
 
-    /// No key (or DMAPS_DEMO=1): everything comes from `DemoPlaces`.
-    static var isDemo: Bool { apiKey == nil || ProcessInfo.processInfo.environment["DMAPS_DEMO"] == "1" }
+    /// No key (or DMAPS_DEMO=1): everything comes from `DemoPlaces`. (Read once: asked for every row
+    /// of a list, and reading the environment builds a dictionary each time.)
+    static let isDemo: Bool = apiKey == nil || ProcessInfo.processInfo.environment["DMAPS_DEMO"] == "1"
 
     enum Failure: LocalizedError {
         case http(Int, String)
@@ -58,7 +59,11 @@ enum PlacesAPI {
     }
 
     static func details(_ place: Place) async throws -> Place {
-        if isDemo { return DemoPlaces.details(place) }
+        if isDemo {
+            // As long as the real thing takes, so the page fills in at the same moment it would.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return DemoPlaces.details(place)
+        }
         let json = try await send(request("https://places.googleapis.com/v1/places/\(place.id)", fields: detailFields))
         return Place(google: json).map(place.merged(with:)) ?? place
     }
