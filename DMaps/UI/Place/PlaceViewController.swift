@@ -104,6 +104,10 @@ final class PlaceViewController: UIViewController, SheetPage {
 
         sheetBar = SheetBar(in: self)
         bar = sheetBar.bar
+        // The name is the bar's title, not a heading in the page.
+        name.isHidden = true
+        bar.titleLabel.adjustsFontSizeToFitWidth = true
+        bar.titleLabel.minimumScaleFactor = 0.8
         let back: [TopBar.Item] = navigationController?.viewControllers.first === self ? []
             : [.button("chevron.left", "Back") { [weak self] in self?.navigationController?.popViewController(animated: true) }]
         bar.set(left: back, right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
@@ -113,14 +117,12 @@ final class PlaceViewController: UIViewController, SheetPage {
         if !blank { begin() }
     }
 
-    /// Collapsed, the page is its bar with the place's name in it; the name fades out of the bar as
-    /// the page opens under it (where the name is the heading).
+    /// The place's name is in the bar, between the buttons; collapsed, the page is just that bar.
     func setOpenness(_ p: CGFloat, side: CGFloat) {
         openness = p
         guard isViewLoaded else { return }
         sheetBar.set(p, side: side)
         scroll.alpha = p
-        bar.titleLabel.alpha = 1 - p
     }
 
     /// Which place the page is on, counting from the first: an answer that comes back for an
@@ -277,7 +279,6 @@ final class PlaceViewController: UIViewController, SheetPage {
     private func render(fading: Bool = false) {
         name.text = tappedName ?? place.name
         bar.title = name.text
-        bar.titleLabel.alpha = 1 - openness
         meta.attributedText = PlaceCell.metaLine(place)
         status.attributedText = PlaceCell.statusLine(place, walk: sheet?.mapController?.walkText(to: place))
         photos.photos = place.photos
