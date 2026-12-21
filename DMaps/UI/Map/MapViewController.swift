@@ -268,7 +268,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         if let current = s.nav.topViewController as? PlaceViewController, current.place.id == place.id { return }
         placeLayer.select(.ours(place))
         s.openPlace(place)
-        keepVisible(place.coordinate, centered: centered)
+        keepVisible(place.coordinate, centered: true)
     }
 
     /// One of Apple's places was tapped. Its pin is selected and its page opens at once, with what
@@ -284,7 +284,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         if let known = hours.known(a.key) {
             placeLayer.keepEmoji(a.emoji, for: known.id)
             s.openPlace(known, title: a.name)
-            keepVisible(a.coordinate)
+            keepVisible(a.coordinate, centered: true)
             return
         }
         let stub = Place(id: "apple:" + a.key, name: a.name, latitude: a.coordinate.latitude, longitude: a.coordinate.longitude,
@@ -301,7 +301,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             return best
         }
         s.openPlace(stub, finding: find)
-        keepVisible(a.coordinate)
+        keepVisible(a.coordinate, centered: true)
     }
 
     /// Brings a selected place's pin (the balloon, and the name under it) clear of the sheet, the
