@@ -411,7 +411,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // onto the balloon's head, which uncovers the tail under it, and then fades into the head it
         // is sitting on. (Each used to fade where it rests, the pin on the place and the balloon
         // above it, which showed the emoji twice for a few frames, longest on the way back down.)
-        func emitPin(chip c: SpriteAtlas.Entry, balloon b: SpriteAtlas.Entry?, at pt: CGPoint, pop: Float, mini: Float, alpha: Float) {
+        func emitPin(chip c: SpriteAtlas.Entry, balloon b: SpriteAtlas.Entry?, at pt: CGPoint, pop: Float, mini: Float, alpha: Float, faint: Bool) {
             let rest = 1 - (1 - Self.miniScale) * CGFloat(mini)
             guard let b else { emit(c, at: pt, scale: rest, alpha: alpha); return }
             func smooth(_ from: CGFloat, _ to: CGFloat, _ x: CGFloat) -> CGFloat {
@@ -429,7 +429,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                      alpha: alpha * Float(1 - smooth(0.3, 0.55, p)))
             }
             // The balloon not before the pin is nearly on its head: lower down, the head would show over the pin's top.
-            if p > 0.12 { emit(b, at: pt, scale: s, alpha: alpha * Float(smooth(0.12, 0.3, p))) }
+            // (A closed place's round pin is drawn faint already; its balloon is made so here.)
+            if p > 0.12 { emit(b, at: pt, scale: s, alpha: alpha * Float(smooth(0.12, 0.3, p)) * (faint ? 0.5 : 1)) }
         }
         /// A name's sprite, drawn at an offset from its place.
         func name(_ item: Item, side: NSTextAlignment, color: UIColor, colorKey: String) -> SpriteAtlas.Entry? {
@@ -618,7 +619,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 if look.alpha <= 0.01 { leavingDone = true; continue }
                 if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed) {
                     emitPin(chip: c, balloon: look.pop > 0.02 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark) : nil,
-                            at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
+                            at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha, faint: item.closed)
                 }
                 if let side = look.side, look.name > 0.01, let l = name(item, side: side, color: look.color, colorKey: look.colorKey) {
                     emit(l, at: CGPoint(x: pt.x + look.offset.x, y: pt.y + look.offset.y), alpha: min(look.name, look.alpha))
@@ -653,7 +654,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 // A point of the balloon's height, or half a point a frame.
                 if abs(look.pop - target) > 0.02 || abs(look.popSpeed) > 0.6 { moving = true }
             }
-            emitPin(chip: chipSprite, balloon: balloon, at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
+            emitPin(chip: chipSprite, balloon: balloon, at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha, faint: item.closed)
 
             guard fits else {
                 // No room for the name either.
