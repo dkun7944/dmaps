@@ -6,6 +6,7 @@ final class PlaceViewController: UIViewController, SheetPage {
     private(set) var place: Place
     private weak var sheet: SheetController?
     private let scroll = UIScrollView()
+    private var underBar: NSKeyValueObservation?
     private let stack = UIStackView()
     private var bar: TopBar!
     private var sheetBar: SheetBar!
@@ -104,6 +105,21 @@ final class PlaceViewController: UIViewController, SheetPage {
 
         sheetBar = SheetBar(in: self)
         bar = sheetBar.bar
+        // What's scrolled up under the bar blurs away behind the name, rather than running through it.
+        let veil = ProgressiveBlurBackdrop(radius: 12, washed: 0.8)
+        view.insertSubview(veil, belowSubview: bar)
+        NSLayoutConstraint.activate([
+            veil.topAnchor.constraint(equalTo: view.topAnchor),
+            veil.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            veil.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            veil.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: Theme.Space.l),
+        ])
+        veil.alpha = 0
+        // Only once something is under it.
+        underBar = scroll.observe(\.contentOffset) { [weak veil] scroll, _ in
+            let past = scroll.contentOffset.y + scroll.adjustedContentInset.top
+            veil?.alpha = max(0, min(1, past / 16))
+        }
         // The name is the bar's title, not a heading in the page.
         name.isHidden = true
         bar.titleLabel.numberOfLines = 2
@@ -626,7 +642,7 @@ final class PlaceViewController: UIViewController, SheetPage {
         c.title = title
         c.image = Theme.symbol(symbol, size: 15, weight: .semibold)
         c.imagePadding = 7
-        c.baseBackgroundColor = Theme.Color.surface
+        c.baseBackgroundColor = Theme.Color.wash
         c.baseForegroundColor = Theme.Color.textPrimary
         c.cornerStyle = .capsule
         c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 18)

@@ -20,7 +20,7 @@ final class HoursView: UIView {
     var relayout: () -> Void = {}
 
     private static let pad = Theme.Space.m
-    private static let ground = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.05) : UIColor(white: 0, alpha: 0.035) }
+    private static let ground = Theme.Color.wash
     private static let picked = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.07) }
 
     private let kinds: [Kind]

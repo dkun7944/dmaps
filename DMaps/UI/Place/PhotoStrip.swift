@@ -78,7 +78,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
             super.init(frame: frame)
             image.contentMode = .scaleAspectFill
             image.clipsToBounds = true
-            image.backgroundColor = Theme.Color.surface
+            image.backgroundColor = Theme.Color.wash
             image.layer.cornerRadius = Theme.Radius.m
             image.layer.cornerCurve = .continuous
             contentView.addSubview(image)

@@ -25,6 +25,8 @@ enum Theme {
         static let unreadFill = UIColor { $0.userInterfaceStyle == .dark
             ? UIColor(white: 1, alpha: 0.05) : UIColor(white: 0, alpha: 0.03) }
         /// Selected row fill.
+        /// A faint wash over whatever is behind: the ground of the place page's buttons and tables.
+        static let wash = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.07) : UIColor(white: 0, alpha: 0.045) }
         static let selection = dynamic(light: 0xE9EAEE, dark: 0x2B2C31)
 
         static let textPrimary = dynamic(light: 0x18191C, dark: 0xEDEDEF)

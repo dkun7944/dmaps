@@ -877,7 +877,7 @@ private final class MenuRow: UIControl {
         addAction(UIAction { [weak self] _ in self?.action() }, for: .touchUpInside)
     }
     required init?(coder: NSCoder) { fatalError() }
-    override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? Theme.Color.selection.withAlphaComponent(0.6) : .clear } }
+    override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? Theme.Color.wash : .clear } }
 }
 
 extension UITableView {

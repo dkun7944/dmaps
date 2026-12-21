@@ -168,7 +168,7 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        clearListBackground(highlight: Theme.Color.selection)
+        clearListBackground(highlight: Theme.Color.wash)
 
         let text = UIStackView(arrangedSubviews: [name, meta, status])
         text.axis = .vertical
@@ -259,7 +259,7 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
             v.clipsToBounds = true
             v.layer.cornerRadius = Theme.Radius.s
             v.layer.cornerCurve = .continuous
-            v.backgroundColor = Theme.Color.surface
+            v.backgroundColor = Theme.Color.wash
             v.translatesAutoresizingMaskIntoConstraints = false
             v.widthAnchor.constraint(equalToConstant: Self.photoSize.width).isActive = true
             photos.addArrangedSubview(v)
