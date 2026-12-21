@@ -157,8 +157,10 @@ enum Sprites {
         var result = single
         if single.width > oneLineMax {
             func lines(_ s: CGSize) -> Int { Int((s.height / line).rounded()) }
+            // Never narrower than the longest word: that would break the word itself across lines.
+            let word = text.split(separator: " ").map { ceil((String($0) as NSString).size(withAttributes: attrs).width) }.max() ?? 0
             for maxLines in [2, 3] {
-                var lo = single.width / CGFloat(maxLines), hi = maxWidth
+                var lo = max(single.width / CGFloat(maxLines), min(word, maxWidth) - 1), hi = maxWidth
                 guard lines(measure(hi)) <= maxLines else { continue }
                 while hi - lo > 2 {
                     let mid = (lo + hi) / 2
