@@ -316,6 +316,9 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     /// `fading`: the page is showing and more has come for the same place (its details, or the star
     /// was tapped): what's new fades in, and what's there already is left as it is.
+    private var bookingURL: URL? { place.reserveURL ?? (place.reservable == true ? place.googleMapsURL : nil) }
+    private var callURL: URL? { place.phone.flatMap { URL(string: "tel:\($0.filter { $0.isNumber || $0 == "+" })") } }
+
     private func render(fading: Bool = false) {
         name.text = tappedName ?? place.name
         bar.title = name.text
@@ -350,17 +353,27 @@ final class PlaceViewController: UIViewController, SheetPage {
         }))
         // Booking: the place's own booking page if its site has one; else, for a place Google says
         // takes reservations, its page on Google Maps, which has the button.
-        if let book = place.reserveURL ?? (place.reservable == true ? place.googleMapsURL : nil) {
-            wanted.append(("reserve:\(book)", { Self.secondaryPill("Reserve", symbol: "calendar") { UIApplication.shared.open(book) } }))
+        // (Each of these is one button whatever it opens: where it goes is looked up when it's
+        // tapped. Made anew for a new link, Reserve blinked when the booking page was found.)
+        if bookingURL != nil {
+            wanted.append(("reserve", { [unowned self] in
+                Self.secondaryPill("Reserve", symbol: "calendar") { [weak self] in if let u = self?.bookingURL { UIApplication.shared.open(u) } }
+            }))
         }
-        if let menu = place.menuURL {
-            wanted.append(("menu:\(menu)", { Self.secondaryPill("Menu", symbol: "menucard") { UIApplication.shared.open(menu) } }))
+        if place.menuURL != nil {
+            wanted.append(("menu", { [unowned self] in
+                Self.secondaryPill("Menu", symbol: "menucard") { [weak self] in if let u = self?.place.menuURL { UIApplication.shared.open(u) } }
+            }))
         }
-        if let phone = place.phone, let url = URL(string: "tel:\(phone.filter { $0.isNumber || $0 == "+" })") {
-            wanted.append(("call:\(url)", { Self.secondaryPill("Call", symbol: "phone") { UIApplication.shared.open(url) } }))
+        if callURL != nil {
+            wanted.append(("call", { [unowned self] in
+                Self.secondaryPill("Call", symbol: "phone") { [weak self] in if let u = self?.callURL { UIApplication.shared.open(u) } }
+            }))
         }
-        if let site = place.website {
-            wanted.append(("website:\(site)", { Self.secondaryPill("Website", symbol: "safari") { UIApplication.shared.open(site) } }))
+        if place.website != nil {
+            wanted.append(("website", { [unowned self] in
+                Self.secondaryPill("Website", symbol: "safari") { [weak self] in if let u = self?.place.website { UIApplication.shared.open(u) } }
+            }))
         }
         var have: [String: UIView] = [:]
         // Where each button stood, to slide it from there if a new one comes in before it.
