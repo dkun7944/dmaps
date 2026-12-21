@@ -1,6 +1,7 @@
 import MapKit
 
-/// Opening hours for Apple's places, which come without any. Google is asked for the places in each
+/// Opening hours for Apple's places, which come without any, and what kind of place each is
+/// (Apple says "restaurant"; Google says "ramen restaurant", which picks the pin's emoji). Google is asked for the places in each
 /// square of the map being looked at (its 20 best known, one paid request a square), and each of
 /// Apple's places takes the hours of the Google place with its name on the same spot. So it covers
 /// the better-known places, not all of them.
@@ -89,7 +90,6 @@ final class HoursStore {
     }
 
     private func note(_ p: Place) {
-        guard p.periods != nil || p.closedForGood == true else { return }
         let t = tile(MKMapPoint(p.coordinate))
         if let i = cells[t]?.firstIndex(where: { $0.id == p.id }) { cells[t]![i] = p } else { cells[t, default: []].append(p) }
     }
@@ -120,7 +120,18 @@ final class HoursStore {
     /// Answers given this minute, and the Google place found for each of Apple's (nil: none).
     private var answers: [String: Bool] = [:]
     private var answersFor = 0
-    private var matches: [String: Place?] = [:] { didSet { answers = [:] } }
+    private var matches: [String: Place?] = [:] { didSet { answers = [:]; emojis = [:] } }
+
+    /// A more telling emoji for one of Apple's places whose own only says its kind ("restaurant"),
+    /// from the Google place it is. Nil when there's none, or Google's says no more.
+    func emoji(_ a: ApplePOI) -> String? {
+        guard Place.vague.contains(a.emoji) else { return nil }
+        if let known = emojis[a.key] { return known }
+        let e = match(a).map(\.emoji).flatMap { Place.vague.contains($0) ? nil : $0 }
+        emojis[a.key] = .some(e)
+        return e
+    }
+    private var emojis: [String: String?] = [:]
 
     /// The Google place that is this one: the same name (or one name starting with the other), within 60m.
     private func match(_ a: ApplePOI) -> Place? {
@@ -144,6 +155,9 @@ final class HoursStore {
     // MARK: Disk
 
     private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("google-hours-3.json")
+    /// Before places' types were asked for: only its tapped places are carried over.
+    private static let oldFile = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("google-hours-2.json")
     private struct Saved: Codable {
         struct Square: Codable { var x: Int, y: Int, at: TimeInterval }
@@ -156,8 +170,11 @@ final class HoursStore {
     private func restore() {
         let file = Self.file
         Task { [weak self] in
-            let saved = await Task.detached(priority: .utility) {
-                (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+            let old = Self.oldFile
+            let saved = await Task.detached(priority: .utility) { () -> Saved? in
+                if let s = (try? Data(contentsOf: file)).flatMap({ try? JSONDecoder().decode(Saved.self, from: $0) }) { return s }
+                let before = (try? Data(contentsOf: old)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+                return before.map { Saved(squares: [], places: [], pinned: $0.pinned) }
             }.value
             guard let self else { return }
             self.restored = true

@@ -461,7 +461,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         heldBack = zoomAhead > 1.03
         let all = applePOIs.shown(in: r, zoomingOutBy: zoomAhead), off = PlaceKind.hidden
         let list = off.isEmpty ? all : all.filter { !off.contains(PlaceKind.of($0.category)) }
-        placeLayer.setApple(list, closed: Set(list.filter(hours.isClosed).map(\.key)))
+        var emoji: [String: String] = [:]
+        for a in list { if let e = hours.emoji(a) { emoji[a.key] = e } }
+        placeLayer.setApple(list, closed: Set(list.filter(hours.isClosed).map(\.key)), emoji: emoji)
     }
     /// The last look was taken on the way out, so places coming into view were held to the zoom ahead.
     private var heldBack = false

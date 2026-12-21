@@ -54,8 +54,8 @@ extension Place {
         "breakfast_restaurant": "🍳", "diner": "🍳", "brunch_restaurant": "🥞", "sandwich_shop": "🥪", "deli": "🥪",
         "hamburger_restaurant": "🍔", "american_restaurant": "🍔", "fast_food_restaurant": "🍟",
         "hot_dog_restaurant": "🌭", "hot_dog_stand": "🌭", "salad_shop": "🥗", "soup_restaurant": "🍲",
-        "food_court": "🍽️", "cafeteria": "🍽️", "food_truck": "🚚", "snack_bar": "🍿", "buffet_restaurant": "🍽️",
-        "fine_dining_restaurant": "🥂", "family_restaurant": "🍽️", "bar_and_grill": "🍔", "gastropub": "🍻",
+        "food_court": "🥘", "cafeteria": "🥘", "food_truck": "🚚", "snack_bar": "🍿", "buffet_restaurant": "🥘",
+        "fine_dining_restaurant": "🥂", "family_restaurant": "🥘", "bar_and_grill": "🍔", "gastropub": "🍻",
         // Meat, chicken, seafood
         "barbecue_restaurant": "🍖", "steak_house": "🥩", "chicken_restaurant": "🍗", "fried_chicken_restaurant": "🍗",
         "chicken_wings_restaurant": "🍗", "soul_food_restaurant": "🍗", "southern_restaurant": "🍗",
@@ -95,7 +95,7 @@ extension Place {
         "british_restaurant": "🇬🇧", "irish_restaurant": "🇮🇪", "scandinavian_restaurant": "🐟",
         "polish_restaurant": "🥟", "ukrainian_restaurant": "🥟", "russian_restaurant": "🇷🇺",
         "georgian_restaurant": "🇬🇪", "hungarian_restaurant": "🇭🇺", "eastern_european_restaurant": "🥟",
-        "swiss_restaurant": "🧀", "fondue_restaurant": "🫕", "belgian_restaurant": "🧇", "european_restaurant": "🍽️",
+        "swiss_restaurant": "🧀", "fondue_restaurant": "🫕", "belgian_restaurant": "🧇", "european_restaurant": "🥘",
         // The Americas
         "mexican_restaurant": "🌮", "taco_restaurant": "🌮", "taqueria": "🌮", "burrito_restaurant": "🌯",
         "tex_mex_restaurant": "🌯", "latin_american_restaurant": "🫓", "salvadoran_restaurant": "🫓",
@@ -103,7 +103,7 @@ extension Place {
         "brazilian_restaurant": "🇧🇷", "argentinian_restaurant": "🇦🇷", "chilean_restaurant": "🇨🇱",
         "cuban_restaurant": "🇨🇺", "puerto_rican_restaurant": "🇵🇷", "dominican_restaurant": "🇩🇴",
         "caribbean_restaurant": "🌴", "jamaican_restaurant": "🇯🇲", "haitian_restaurant": "🇭🇹",
-        "empanada_restaurant": "🥟", "churrascaria": "🥩", "new_american_restaurant": "🍽️", "californian_restaurant": "🥑",
+        "empanada_restaurant": "🥟", "churrascaria": "🥩", "new_american_restaurant": "🥘", "californian_restaurant": "🥑",
         // Drinks
         "bar": "🍸", "cocktail_bar": "🍸", "wine_bar": "🍷", "pub": "🍻", "irish_pub": "🍻", "beer_hall": "🍺",
         "beer_garden": "🍺", "brewery": "🍺", "brewpub": "🍺", "sports_bar": "📺", "dive_bar": "🍺",
@@ -172,17 +172,27 @@ extension Place {
         ("saloon", "🍻"), ("wine", "🍷"), ("vino", "🍷"), (" sake", "🍶"), ("whisk", "🥃"), ("mezcal", "🌵"),
         ("tiki", "🍹"), ("cocktail", "🍸"), ("lounge", "🍸"), (" bar ", "🍸"), (" bar", "🍸"),
         ("market", "🧺"), ("grocer", "🛒"), ("hardware", "🔨"), ("books", "📚"), ("records", "💿"),
-        ("restaurant", "🍽️"), ("kitchen", "🍽️"), ("eatery", "🍽️"), (" grill", "🍔"),
+        // A cuisine named outright.
+        ("ristorante", "🍝"), ("cucina", "🍝"), ("italian", "🍝"), (" tavola", "🍝"), ("mexican", "🌮"), ("cantina", "🌮"),
+        ("chinese", "🥡"), (" wok", "🥡"), ("szechuan", "🌶️"), ("sichuan", "🌶️"), ("hunan", "🌶️"), ("japanese", "🍱"),
+        ("korean", "🇰🇷"), ("vietnam", "🇻🇳"), ("indian", "🍛"), ("french", "🥖"), ("greek", "🇬🇷"), ("turkish", "🇹🇷"),
+        ("ethiopian", "🇪🇹"), ("peruvian", "🇵🇪"), ("cuban", "🇨🇺"), ("caribbean", "🏝️"), ("jamaican", "🇯🇲"),
+        ("spanish", "🫒"), ("mediterranean", "🫒"), ("ukrainian", "🇺🇦"), ("polish", "🇵🇱"), ("filipino", "🇵🇭"),
+        // Nothing more to go on: a dish of food. (A plate with a knife and fork said "restaurant" and nothing else.)
+        ("restaurant", "🥘"), ("kitchen", "🥘"), ("eatery", "🥘"), (" grill", "🍔"),
     ]
+
+    /// Emoji that only say what kind of place it is, not what it's like: anything more telling beats them.
+    static let vague: Set<String> = ["🥘", "📍", "🛍️", "🍸", "⭐️"]
 
     /// Google's "serves…" flags, in the order they say the most about a generic place.
     private static let servesOrder: [(String, String)] = [
         ("coffee", "☕️"), ("cocktails", "🍸"), ("wine", "🍷"), ("beer", "🍺"), ("dessert", "🍰"),
-        ("breakfast", "🍳"), ("brunch", "🥞"), ("vegetarian", "🥦"), ("dinner", "🍽️"), ("lunch", "🍽️"),
+        ("breakfast", "🍳"), ("brunch", "🥞"), ("vegetarian", "🥦"), ("dinner", "🥘"), ("lunch", "🥘"),
     ]
 
     private static let suffixes: [(String, String)] = [
-        ("_restaurant", "🍽️"), ("_bar", "🍸"), ("_store", "🛍️"), ("_shop", "🛍️"), ("_museum", "🏛️"),
+        ("_restaurant", "🥘"), ("_bar", "🍸"), ("_store", "🛍️"), ("_shop", "🛍️"), ("_museum", "🏛️"),
         ("_park", "🌳"), ("_hotel", "🏨"), ("_station", "🚉"), ("_school", "🏫"), ("_clinic", "🩺"),
     ]
 }

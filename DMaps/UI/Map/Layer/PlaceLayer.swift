@@ -108,6 +108,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     private var oursAreResults = false
     private var apple: [ApplePOI] = []
     private var appleClosed: Set<String> = []
+    private var appleEmoji: [String: String] = [:]
     private var selected: Mark?
     var selectedKey: String? { selected?.key }
     /// The map is in its Saved colors: closed places fade toward those.
@@ -222,12 +223,14 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     }
 
     /// `closed`: the keys of those known to be closed right now, which are drawn fainter.
-    func setApple(_ pois: [ApplePOI], closed: Set<String> = []) {
+    /// `emoji`: a more telling emoji than its own, for those that have one (see HoursStore).
+    func setApple(_ pois: [ApplePOI], closed: Set<String> = [], emoji: [String: String] = [:]) {
         // The same places as before (a pan that brought nothing new): nothing to redo.
-        guard closed != appleClosed || pois.count != apple.count
+        guard closed != appleClosed || emoji != appleEmoji || pois.count != apple.count
                 || !zip(pois, apple).allSatisfy({ $0.key == $1.key && $0.prominence == $1.prominence }) else { return }
         apple = pois
         appleClosed = closed
+        appleEmoji = emoji
         itemsDirty = true
         redraw()
     }
@@ -342,7 +345,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 if dup { continue }
             }
             list.append(Item(key: a.key, mark: .apple(a), point: a.mapPoint, priority: picked ? 100_000 : 2000 + a.rank * 300 + Int(a.prominence * 400),
-                             name: a.name, emoji: a.emoji, ours: false, closed: appleClosed.contains(a.key), labelSize: Sprites.labelLayout(a.name)))
+                             name: a.name, emoji: appleEmoji[a.key] ?? a.emoji, ours: false, closed: appleClosed.contains(a.key), labelSize: Sprites.labelLayout(a.name)))
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.
         var next = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }
