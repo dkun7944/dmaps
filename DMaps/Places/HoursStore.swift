@@ -3,11 +3,15 @@ import MapKit
 /// Opening hours for Apple's places, which come without any, and what kind of place each is
 /// (Apple says "restaurant"; Google says "ramen restaurant", which picks the pin's emoji). Google is asked for the places in each
 /// square of the map being looked at (its 20 best known, one paid request a square), and each of
-/// Apple's places takes the hours of the Google place with its name on the same spot. So it covers
-/// the better-known places, not all of them.
+/// Apple's places takes the hours of the Google place with its name on the same spot.
 ///
-/// Every request is paid for, so: a square is asked for once and kept on disk for a month; only
-/// while looking at a few blocks, with the map at rest; and never more than `perDay` in a day.
+/// Google gives 20 places a request, and a square of the East Village has far more: with one
+/// request a square, 4 in 10 of Apple's places to eat and drink were found. So each square is asked
+/// for four times: its best known places of any kind, then its restaurants, its bars, and its
+/// cafes and bakeries (`kinds`).
+///
+/// Every request is paid for, so: each is made once and kept on disk for a month; only while
+/// looking at a few blocks, with the map at rest; and never more than `perDay` in a day.
 @MainActor
 final class HoursStore {
     /// Called when hours for more places have arrived.
@@ -18,12 +22,16 @@ final class HoursStore {
     /// one are most of what's there. (At twice the size, most closed places were missed.)
     private static let z = 17
     private static let keepFor: TimeInterval = 30 * 86400
-    static let perDay = 600
-    private static let atOnce = 4
+    static let perDay = 2400
+    private static let atOnce = 6
+    /// What each square is asked for, in this order (nil: places of any kind).
+    private static let kinds: [[String]?] = [nil, ["restaurant"], ["bar", "pub", "night_club"], ["cafe", "coffee_shop", "bakery"]]
+    /// One request: a square, and which of `kinds`.
+    private struct Ask: Hashable { var tile: Tile; var kind: Int }
 
-    private var done: [Tile: TimeInterval] = [:]
-    private var running: Set<Tile> = []
-    private var failed: [Tile: Int] = [:]
+    private var done: [Ask: TimeInterval] = [:]
+    private var running: Set<Ask> = []
+    private var failed: [Ask: Int] = [:]
     /// Google's places by the square they're in.
     private var cells: [Tile: [Place]] = [:]
     private var restored = false
@@ -43,12 +51,17 @@ final class HoursStore {
         let tiles = Tile.over(visible, z: Self.z)
         guard !tiles.isEmpty, tiles.count <= 80 else { return }
         let now = Date().timeIntervalSince1970
-        for t in tiles.sorted(by: { far($0) < far($1) }) {
-            guard running.count < Self.atOnce else { return }
-            if let at = done[t], now - at < Self.keepFor { continue }
-            if running.contains(t) || failed[t, default: 0] >= 2 { continue }
-            guard spend() else { return }
-            run(t)
+        // Every square's best known places first, then the rest, nearest the middle first.
+        let near = tiles.sorted(by: { far($0) < far($1) })
+        for kind in Self.kinds.indices {
+            for t in near {
+                guard running.count < Self.atOnce else { return }
+                let ask = Ask(tile: t, kind: kind)
+                if let at = done[ask], now - at < Self.keepFor { continue }
+                if running.contains(ask) || failed[ask, default: 0] >= 2 { continue }
+                guard spend() else { return }
+                run(ask)
+            }
         }
     }
 
@@ -64,14 +77,14 @@ final class HoursStore {
         return true
     }
 
-    private func run(_ t: Tile) {
+    private func run(_ t: Ask) {
         running.insert(t)
         Task { [weak self] in
-            let r = t.rect
+            let r = t.tile.rect
             let center = MKMapPoint(x: r.midX, y: r.midY).coordinate
             // A circle over the whole square, corners included.
             let radius = r.width / MKMapPointsPerMeterAtLatitude(center.latitude) * 0.71
-            let found = try? await PlacesAPI.hoursNearby(center, radius: radius)
+            let found = try? await PlacesAPI.hoursNearby(center, radius: radius, types: Self.kinds[t.kind])
             guard let self else { return }
             self.running.remove(t)
             defer { if let w = self.wanted { self.want(w) } }
@@ -161,7 +174,7 @@ final class HoursStore {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent($0)
     }
     private struct Saved: Codable {
-        struct Square: Codable { var x: Int, y: Int, at: TimeInterval }
+        struct Square: Codable { var x: Int, y: Int, at: TimeInterval; var kind: Int? }
         var squares: [Square]
         var places: [Place]
         var pinned: [String: Place]?
@@ -186,7 +199,7 @@ final class HoursStore {
             defer { if let w = self.wanted { self.want(w) } }
             guard let saved else { return }
             let now = Date().timeIntervalSince1970
-            for s in saved.squares where now - s.at < Self.keepFor { self.done[Tile(z: Self.z, x: s.x, y: s.y)] = s.at }
+            for s in saved.squares where now - s.at < Self.keepFor { self.done[Ask(tile: Tile(z: Self.z, x: s.x, y: s.y), kind: s.kind ?? 0)] = s.at }
             for p in saved.places { self.note(p) }
             for (k, p) in saved.pinned ?? [:] where self.pinned[k] == nil { self.pinned[k] = p }
             self.matches = [:]
@@ -199,7 +212,7 @@ final class HoursStore {
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
-            let saved = Saved(squares: self.done.map { Saved.Square(x: $0.key.x, y: $0.key.y, at: $0.value) },
+            let saved = Saved(squares: self.done.map { Saved.Square(x: $0.key.tile.x, y: $0.key.tile.y, at: $0.value, kind: $0.key.kind) },
                               places: self.cells.values.flatMap { $0 }, pinned: self.pinned)
             let file = Self.file
             Task.detached(priority: .utility) {

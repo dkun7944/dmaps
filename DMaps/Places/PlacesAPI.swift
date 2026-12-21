@@ -60,12 +60,14 @@ enum PlacesAPI {
 
     /// The best-known places around a spot, with only what it takes to tell whether each is open
     /// (for Apple's places, see HoursStore). One Nearby Search request, 20 places at the most.
-    static func hoursNearby(_ center: CLLocationCoordinate2D, radius: Double) async throws -> [Place] {
-        let body: [String: Any] = [
+    /// `types`: only places of these Google types (nil: any).
+    static func hoursNearby(_ center: CLLocationCoordinate2D, radius: Double, types: [String]? = nil) async throws -> [Place] {
+        var body: [String: Any] = [
             "maxResultCount": 20,
             "rankPreference": "POPULARITY",
             "locationRestriction": ["circle": ["center": ["latitude": center.latitude, "longitude": center.longitude], "radius": radius]],
         ]
+        if let types { body["includedTypes"] = types }
         var req = request("https://places.googleapis.com/v1/places:searchNearby",
                           fields: ["id", "displayName", "location", "regularOpeningHours.periods", "utcOffsetMinutes", "businessStatus", "primaryType", "types", "priceLevel", "servesBeer", "servesCocktails", "servesWine"].map { "places.\($0)" })
         req.httpMethod = "POST"
