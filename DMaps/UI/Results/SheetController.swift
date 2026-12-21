@@ -71,6 +71,11 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// Open, the sheet goes down to `inset` from it.
     private var peekGap: CGFloat { max(Self.inset, map?.view.safeAreaInsets.bottom ?? 0) }
     private func gap(_ p: CGFloat) -> CGFloat { peekGap + (Self.inset - peekGap) * p }
+    /// The gap under the sheet. All the way up, the sheet takes the whole width of the screen and
+    /// goes down to its bottom edge: the gap closes as the sides do.
+    private func gap(_ p: CGFloat, side: CGFloat) -> CGFloat { gap(p) * max(0, min(1, side / Self.inset)) }
+    /// The sheet spreads to the screen's edges over the last stretch of the way up.
+    private static let spread: CGFloat = 100
     private var leading: NSLayoutConstraint!
     private var bottom: NSLayoutConstraint!
     private var trailing: NSLayoutConstraint!
@@ -200,7 +205,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         let vc = page()
         vc.load(place, finding: finding, title: title)
         spare = vc
-        if detent == .peek { vc.setOpenness(1, side: 0) } else { vc.setOpenness(shownOpenness, side: shownSide - Self.inset) }
+        if detent == .peek { vc.setOpenness(1, side: 0) } else { vc.setOpenness(shownOpenness, side: max(0, shownSide - Self.inset)) }
         if detent == .peek {
             rise { self.nav.pushViewController(vc, animated: false) }
         } else {
@@ -316,16 +321,21 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// `side`: the sheet's distance from the screen's sides, if not the one that goes with `p`.
     private func setOpenness(_ p: CGFloat, side given: CGFloat? = nil) {
         shownOpenness = p
-        let side = given ?? side(at: p)
+        let side = given ?? side(at: p, top: topConstraint.constant)
         shownSide = side
         leading.constant = side
         trailing.constant = -side
-        bottom.constant = -gap(p)
+        bottom.constant = -gap(p, side: side)
         var pages = nav.viewControllers
         if let spare, !pages.contains(spare) { pages.append(spare) }
-        for case let page as SheetPage in pages { page.setOpenness(p, side: side - Self.inset) }
+        for case let page as SheetPage in pages { page.setOpenness(p, side: max(0, side - Self.inset)) }
     }
-    private func side(at p: CGFloat) -> CGFloat { collapsedSide + (Self.inset - collapsedSide) * p }
+    /// The sheet's distance from the screen's sides when it's `p` open with its top at `top`: from
+    /// the collapsed bar's to `inset`, and from there to nothing over the last stretch up to the top stop.
+    private func side(at p: CGFloat, top: CGFloat) -> CGFloat {
+        let full = max(0, min(1, (self.top(for: .large) + Self.spread - top) / Self.spread))
+        return (collapsedSide + (Self.inset - collapsedSide) * p) * (1 - full)
+    }
     private var shownOpenness: CGFloat = 0
     private var shownSide: CGFloat = 0
 
@@ -350,7 +360,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         // comes down first and narrows into the bar at the end. (Tied to the rise, it was a thin
         // column half way up.)
         let p = max(0, min(1, (top(for: .peek) - target) / 80))
-        let toSide = side(at: p)
+        let toSide = side(at: p, top: target)
         if p != shownOpenness || abs(toSide - shownSide) > 0.5 {
             let opening = p > shownOpenness || (p == shownOpenness && toSide < shownSide)
             m.toOpen = p
@@ -361,7 +371,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             let a = UIViewPropertyAnimator(duration: m.widenTime, controlPoint1: CGPoint(x: m.curve.0, y: m.curve.1),
                                            controlPoint2: CGPoint(x: m.curve.2, y: m.curve.3))
             a.addAnimations {
-                self.setOpenness(p)
+                self.setOpenness(p, side: toSide)
                 host.layoutIfNeeded()
             }
             a.startAnimation(afterDelay: m.widenDelay)
@@ -395,7 +405,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             let t = Double(i) * step
             let f = m.widened(after: t)
             let side = m.fromSide + (m.toSide - m.fromSide) * f
-            let bottom = host.bounds.height - self.gap(m.fromOpen + (m.toOpen - m.fromOpen) * f)
+            let bottom = host.bounds.height - self.gap(m.fromOpen + (m.toOpen - m.fromOpen) * f, side: side)
             return CGSize(width: width - side * 2, height: max(0, bottom - m.top(after: t)))
         }, over: time)
         debugMark("sheet → \(d)")
@@ -659,8 +669,10 @@ final class SheetView: UIView {
         upper.layer.cornerRadius = top
         frost.frame = b
         // Centered: as the sheet widens around it, it stays where it is on the screen.
+        // (All the way up the sheet is wider than it by the gap it had at the sides: what's inside
+        // keeps its width there too, and isn't laid out again.)
         let floor = contentFloor()
-        let width = max(b.width, floor.width)
+        let width = floor.width > 0 ? floor.width : b.width
         content.frame = CGRect(x: (b.width - width) / 2, y: 0, width: width, height: max(b.height, floor.height, heldHeight))
         grabber.frame = CGRect(x: (b.width - 36) / 2, y: 5, width: 36, height: 5)
         grabber.alpha = open
@@ -704,8 +716,10 @@ final class SheetView: UIView {
         let gap = HomeViewController.collapsedPad + (HomeViewController.openPad - HomeViewController.collapsedPad) * open
         // Radii never exceed what the shape can hold, so the pill stays a pill at any size.
         let most = max(0, min(size.height, size.width) / 2)
+        // The bottom corners stay concentric with the screen's as the sheet spreads to its edges.
+        let side = max(0, min(SheetController.inset, (UIScreen.main.bounds.width - size.width) / 2))
         return (min(HomeViewController.fieldHeight / 2 + gap, most),
-                min(max(Theme.Radius.xl, Chrome.displayCornerRadius - SheetController.inset), most), open)
+                min(max(Theme.Radius.xl, Chrome.displayCornerRadius - side), most), open)
     }
 
     /// Rounded rect with one radius on top and another at the bottom. Always the same elements in the
