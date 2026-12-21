@@ -291,6 +291,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             // The nearest match, if it's really here (a chain's other branch down the street isn't it).
             guard let best = found.min(by: { far($0) < far($1) }), far(best) < 250 else { return nil }
             self?.placeLayer.keepEmoji(a.emoji, for: best.id)
+            self?.hours.learn(best, for: a.key)
             return best
         }
         s.openPlace(stub, finding: find)

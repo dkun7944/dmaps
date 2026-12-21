@@ -94,6 +94,17 @@ final class HoursStore {
         if let i = cells[t]?.firstIndex(where: { $0.id == p.id }) { cells[t]![i] = p } else { cells[t, default: []].append(p) }
     }
 
+    /// One of Apple's places was opened and found on Google: that's the surest match there is, so
+    /// it's kept (on disk too) and the map shows its hours from now on.
+    func learn(_ p: Place, for appleKey: String) {
+        guard p.periods != nil || p.closedForGood == true || p.openNow != nil else { return }
+        pinned[appleKey] = p
+        matches = [:]
+        scheduleSave()
+        onChange?()
+    }
+    private var pinned: [String: Place] = [:]
+
     // MARK: Answering
 
     /// Closed right now, as far as is known (false when nothing is known about it).
@@ -113,6 +124,7 @@ final class HoursStore {
     /// The Google place that is this one: the same name (or one name starting with the other), within 60m.
     private func match(_ a: ApplePOI) -> Place? {
         if let m = matches[a.key] { return m }
+        if let p = pinned[a.key] { matches[a.key] = .some(p); return p }
         let home = tile(a.mapPoint), name = PlaceLayer.nameKey(a.name)
         let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
         var best: (Place, Double)?
@@ -136,6 +148,7 @@ final class HoursStore {
         struct Square: Codable { var x: Int, y: Int, at: TimeInterval }
         var squares: [Square]
         var places: [Place]
+        var pinned: [String: Place]?
     }
     private var saveTask: Task<Void, Never>?
 
@@ -152,6 +165,7 @@ final class HoursStore {
             let now = Date().timeIntervalSince1970
             for s in saved.squares where now - s.at < Self.keepFor { self.done[Tile(z: Self.z, x: s.x, y: s.y)] = s.at }
             for p in saved.places { self.note(p) }
+            for (k, p) in saved.pinned ?? [:] where self.pinned[k] == nil { self.pinned[k] = p }
             self.matches = [:]
             self.onChange?()
         }
@@ -163,7 +177,7 @@ final class HoursStore {
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
             let saved = Saved(squares: self.done.map { Saved.Square(x: $0.key.x, y: $0.key.y, at: $0.value) },
-                              places: self.cells.values.flatMap { $0 })
+                              places: self.cells.values.flatMap { $0 }, pinned: self.pinned)
             let file = Self.file
             Task.detached(priority: .utility) {
                 if let data = try? JSONEncoder().encode(saved) { try? data.write(to: file, options: .atomic) }
