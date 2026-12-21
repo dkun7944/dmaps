@@ -106,8 +106,8 @@ final class PlaceViewController: UIViewController, SheetPage {
         bar = sheetBar.bar
         // The name is the bar's title, not a heading in the page.
         name.isHidden = true
-        bar.titleLabel.adjustsFontSizeToFitWidth = true
-        bar.titleLabel.minimumScaleFactor = 0.8
+        bar.titleLabel.numberOfLines = 2
+        bar.titleLabel.lineBreakMode = .byTruncatingTail
         let back: [TopBar.Item] = navigationController?.viewControllers.first === self ? []
             : [.button("chevron.left", "Back") { [weak self] in self?.navigationController?.popViewController(animated: true) }]
         bar.set(left: back, right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
