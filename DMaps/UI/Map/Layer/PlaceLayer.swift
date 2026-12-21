@@ -441,8 +441,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             return CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)
         }
 
-        // Every place of ours shows at least as a mini dot, so reserve those spots up front: no name,
-        // and none of Apple's places, may land on one, even one whose pin is laid out later. (Not for
+        // Every place shows at least as a mini dot, so reserve those spots up front: no name,
+        // and no other pin, may land on one, even one whose pin is laid out later. (Not for
         // places on their way out: their spots are free.)
         var dots = CollisionGrid(cell: 48)
         var points: [CGPoint] = []
@@ -451,7 +451,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         for item in items {
             let pt = project(item.point)
             points.append(pt)
-            if item.ours, !item.leaving, item.key != chosen, visible.contains(pt) { dots.insert(dotBox(pt)) }
+            if !item.leaving, item.key != chosen, visible.contains(pt) { dots.insert(dotBox(pt)) }
         }
 
         // Places already on screen come first (in their usual order), then newcomers: something coming
@@ -527,12 +527,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let slack = new ? -Self.enter : Self.stay
             let room = box.insetBy(dx: slack, dy: slack)
             guard pins.isFree(room), !(new || zooming) || names.isFree(room),
-                  dots.isFree(box.insetBy(dx: max(slack, 0), dy: max(slack, 0)), except: items[i].ours ? dotBox(points[i]) : nil) else {
-                // Ours never disappear: with no room it's a mini dot, and that much room it does take.
-                if items[i].ours {
-                    let m = chip * Self.miniScale
-                    pins.insert(CGRect(x: points[i].x - m / 2, y: points[i].y - m / 2, width: m, height: m))
-                }
+                  dots.isFree(box.insetBy(dx: max(slack, 0), dy: max(slack, 0)), except: dotBox(points[i])) else {
+                // Places never disappear: with no room it's a mini dot, and that much room it does take.
+                let m = chip * Self.miniScale
+                pins.insert(CGRect(x: points[i].x - m / 2, y: points[i].y - m / 2, width: m, height: m))
                 return false
             }
             pins.insert(box)
@@ -626,17 +624,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
             guard let chipSprite = plan.chip else { continue }
             let balloon = plan.balloon, iconBox = plan.iconBox, fits = plan.fits
-            #if DEBUG
-            // One of Apple's that had room and lost it with the map at the same zoom and nothing
-            // selected: that should never happen (DMAPS_HUD=1 notes it in the hitch log).
-            if DebugHUD.enabled, look.shown, !fits, !item.ours, chosen == nil, !zooming, bounds.contains(pt) { debugMark("HID \(item.name)") }
-            #endif
             look.shown = fits && !picked
 
-            // Our places never disappear: one with no room shrinks to a mini dot (as Apple Maps does)
-            // and only its name gives way. Apple's places without room fade out.
-            ease(&look.alpha, to: fits || item.ours ? 1 : 0)
-            ease(&look.mini, to: item.ours && !fits ? 1 : 0)
+            // Places never disappear: one with no room shrinks to a mini dot (as Apple Maps does) and
+            // only its name gives way. (Which of Apple's are on the map at a zoom is ApplePOIStore's say.)
+            ease(&look.alpha, to: 1)
+            ease(&look.mini, to: fits ? 0 : 1)
 
             // Selected: it springs up into a balloon, tip on the place, and the round pin shrinks away
             // under it. Deselected: back down, without the bounce.
@@ -665,10 +658,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     emit(l, at: CGPoint(x: pt.x + look.offset.x, y: pt.y + look.offset.y), alpha: min(look.name, look.alpha))
                 } else if look.name <= 0.01 { look.side = nil }
                 look.old = nil
-                if item.ours {
-                    let m = chip * Self.miniScale
-                    newPlaced.append((item.key, item.mark, CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m).insetBy(dx: -6, dy: -6)))
-                }
+                let m = chip * Self.miniScale
+                newPlaced.append((item.key, item.mark, CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m).insetBy(dx: -6, dy: -6)))
                 continue
             }
 

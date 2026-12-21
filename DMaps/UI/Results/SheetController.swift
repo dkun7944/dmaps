@@ -6,6 +6,42 @@ import UIKit
 ///
 /// Dragging: the sheet moves until it's fully up, then the list scrolls. Pulling down on a list that's
 /// at its top moves the sheet again. Below the lowest stop, letting go closes it.
+/// A screen in the sheet: it follows how open the sheet is (0 collapsed to its bar … 1). `side`: how far
+/// in from the screen's own sides the sheet's edges are just now.
+@MainActor
+protocol SheetPage: AnyObject {
+    func setOpenness(_ p: CGFloat, side: CGFloat)
+}
+
+/// The bar at the top of a page in the sheet. It sits where the search bar sits, at the same distance
+/// from the sheet's edges, whether the sheet is open or collapsed to just this bar.
+@MainActor
+final class SheetBar {
+    let bar = TopBar()
+    private let top: NSLayoutConstraint, leading: NSLayoutConstraint, trailing: NSLayoutConstraint
+
+    init(in vc: UIViewController) {
+        let view = vc.view!
+        // What's under the bar starts below it, wherever the bar is.
+        vc.additionalSafeAreaInsets.top = HomeViewController.openPad + Theme.Size.control + Theme.Space.s
+        bar.gutter = 0
+        bar.layer.zPosition = 101
+        view.addSubview(bar)
+        top = bar.topAnchor.constraint(equalTo: view.topAnchor)
+        leading = bar.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        trailing = bar.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        NSLayoutConstraint.activate([top, leading, trailing])
+        set(1, side: 0)
+    }
+
+    func set(_ p: CGFloat, side: CGFloat) {
+        let edge = HomeViewController.collapsedPad + (HomeViewController.openPad - HomeViewController.collapsedPad) * p
+        top.constant = edge
+        leading.constant = side + edge
+        trailing.constant = -(side + edge)
+    }
+}
+
 @MainActor
 final class SheetController: NSObject, UINavigationControllerDelegate, UIGestureRecognizerDelegate {
     enum Detent: CaseIterable { case peek, medium, large }
@@ -25,8 +61,18 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// Collapsed, the search bar is a short pill this wide, centered; it widens to the full sheet as the
     /// sheet opens.
     static let collapsedWidth: CGFloat = 200
-    private var collapsedSide: CGFloat { max(Self.inset, ((map?.view.bounds.width ?? 402) - Self.collapsedWidth) / 2) }
+    private var collapsedSide: CGFloat {
+        wide ? Self.inset : max(Self.inset, ((map?.view.bounds.width ?? 402) - Self.collapsedWidth) / 2)
+    }
+    /// With a search or a place in it, the collapsed bar keeps the sheet's full width (the query, or
+    /// the page's header); only the empty search bar is the short pill.
+    private var wide: Bool { home.hasSearch || nav.topViewController !== home }
+    /// Collapsed, the bar sits this far above the bottom of the screen: clear of the home indicator.
+    /// Open, the sheet goes down to `inset` from it.
+    private var peekGap: CGFloat { max(Self.inset, (map?.view.safeAreaInsets.bottom ?? 0) - 12) }
+    private func gap(_ p: CGFloat) -> CGFloat { peekGap + (Self.inset - peekGap) * p }
     private var leading: NSLayoutConstraint!
+    private var bottom: NSLayoutConstraint!
     private var trailing: NSLayoutConstraint!
     static var peekHeight: CGFloat { HomeViewController.collapsedHeight }
 
@@ -39,12 +85,16 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         nav.setNavigationBarHidden(true, animated: false)
         nav.delegate = self
         nav.view.backgroundColor = .clear
-        // Room for the grabber above each screen's top bar.
-        nav.additionalSafeAreaInsets.top = 10
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.delegate = self
         container.addGestureRecognizer(pan)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.delegate = self
+        container.addGestureRecognizer(tap)
     }
+
+    /// A page collapsed to its header: a tap on it brings the page back up.
+    @objc private func tapped() { setDetent(.medium) }
 
     var mapController: MapViewController? { map }
 
@@ -61,10 +111,11 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         topConstraint = container.topAnchor.constraint(equalTo: map.view.topAnchor, constant: map.view.bounds.height)
         leading = container.leadingAnchor.constraint(equalTo: map.view.leadingAnchor, constant: collapsedSide)
         trailing = container.trailingAnchor.constraint(equalTo: map.view.trailingAnchor, constant: -collapsedSide)
+        bottom = container.bottomAnchor.constraint(equalTo: map.view.bottomAnchor, constant: -peekGap)
         NSLayoutConstraint.activate([
             leading,
             trailing,
-            container.bottomAnchor.constraint(equalTo: map.view.bottomAnchor, constant: -Self.inset),
+            bottom,
             topConstraint,
         ])
         container.contentFloor = { [weak self] in self?.contentFloor ?? .zero }
@@ -146,6 +197,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         let vc = page()
         vc.load(place, finding: finding)
         spare = vc
+        if detent == .peek { vc.setOpenness(1, side: 0) } else { vc.setOpenness(shownOpenness, side: shownSide - Self.inset) }
         if detent == .peek {
             rise { self.nav.pushViewController(vc, animated: false) }
         } else {
@@ -246,7 +298,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         switch d {
         case .large: return host.safeAreaInsets.top + Theme.Space.xs
         case .medium: return (h * 0.48).rounded()
-        case .peek: return h - Self.inset - Self.peekHeight
+        case .peek: return h - peekGap - Self.peekHeight
         }
     }
 
@@ -258,14 +310,21 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// Everything that follows how open the sheet is: its width and the search bar's insets.
     private func applyOpenness() { setOpenness(openness) }
 
-    private func setOpenness(_ p: CGFloat) {
+    /// `side`: the sheet's distance from the screen's sides, if not the one that goes with `p`.
+    private func setOpenness(_ p: CGFloat, side given: CGFloat? = nil) {
         shownOpenness = p
-        let side = collapsedSide + (Self.inset - collapsedSide) * p
+        let side = given ?? side(at: p)
+        shownSide = side
         leading.constant = side
         trailing.constant = -side
-        home.setOpenness(p, side: side - Self.inset)
+        bottom.constant = -gap(p)
+        var pages = nav.viewControllers
+        if let spare, !pages.contains(spare) { pages.append(spare) }
+        for case let page as SheetPage in pages { page.setOpenness(p, side: side - Self.inset) }
     }
+    private func side(at p: CGFloat) -> CGFloat { collapsedSide + (Self.inset - collapsedSide) * p }
     private var shownOpenness: CGFloat = 0
+    private var shownSide: CGFloat = 0
 
     /// Moves to a stop. `velocity`: how fast the sheet is already going (points a second, downward
     /// positive), from the finger that let go of it.
@@ -280,16 +339,19 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         // Going down, what's inside keeps its height until the sheet has got there.
         let inside = container.content.bounds.height
         container.heldHeight = inside > max(host.bounds.height - Self.inset - target, contentFloor.height) + 0.5 ? inside : 0
-        var m = Motion(began: CACurrentMediaTime(), fromTop: from, toTop: target, fromOpen: shownOpenness, toOpen: shownOpenness)
+        var m = Motion(began: CACurrentMediaTime(), fromTop: from, toTop: target, fromOpen: shownOpenness, toOpen: shownOpenness,
+                       fromSide: shownSide, toSide: shownSide)
 
         // The width (and the search bar's insets that go with it) moves on its own, quicker than the
         // height: opening, the bar is full width almost at once and then rises; closing, the sheet
         // comes down first and narrows into the bar at the end. (Tied to the rise, it was a thin
         // column half way up.)
         let p = max(0, min(1, (top(for: .peek) - target) / 80))
-        if p != shownOpenness {
-            let opening = p > shownOpenness
+        let toSide = side(at: p)
+        if p != shownOpenness || abs(toSide - shownSide) > 0.5 {
+            let opening = p > shownOpenness || (p == shownOpenness && toSide < shownSide)
             m.toOpen = p
+            m.toSide = toSide
             m.widenDelay = opening ? 0 : 0.1
             m.widenTime = opening ? 0.16 : 0.22
             m.curve = opening ? (0, 0, 0.58, 1) : (0.42, 0, 0.58, 1)
@@ -324,11 +386,13 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         motion = m
 
         // The shadow's outline, moment by moment (see SheetView.animateShadow).
-        let width = host.bounds.width, bottom = host.bounds.height - Self.inset
+        let width = host.bounds.width
         let time = max(0.6, m.widenDelay + m.widenTime + 0.05), step = 1.0 / 120
         container.animateShadow((0...Int(time / step)).map { i in
             let t = Double(i) * step
-            let side = collapsedSide + (Self.inset - collapsedSide) * m.openness(after: t)
+            let f = m.widened(after: t)
+            let side = m.fromSide + (m.toSide - m.fromSide) * f
+            let bottom = host.bounds.height - self.gap(m.fromOpen + (m.toOpen - m.fromOpen) * f)
             return CGSize(width: width - side * 2, height: max(0, bottom - m.top(after: t)))
         }, over: time)
         debugMark("sheet → \(d)")
@@ -353,8 +417,10 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         container.stopShadow()
         // Whatever the animations left behind, the layout is set to what was on screen.
         topConstraint.constant = shown.minY
-        let room = collapsedSide - Self.inset
-        setOpenness(room > 0 ? max(0, min(1, (collapsedSide - shown.minX) / room)) : openness)
+        // How open it looked: from the gap under it, which follows the width.
+        let room = peekGap - Self.inset
+        let p = room > 0 ? max(0, min(1, (peekGap - (host.bounds.height - shown.maxY)) / room)) : openness
+        setOpenness(p, side: shown.minX)
         container.heldHeight = 0
         container.setNeedsLayout()
         host.layoutIfNeeded()
@@ -366,6 +432,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         var began: CFTimeInterval
         var fromTop: CGFloat, toTop: CGFloat
         var fromOpen: CGFloat, toOpen: CGFloat
+        var fromSide: CGFloat, toSide: CGFloat
         var widenDelay = 0.0, widenTime = 0.0
         var curve = (0.0, 0.0, 1.0, 1.0)
         var stiffness = 400.0, damping = 40.0
@@ -388,8 +455,9 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         func top(after t: Double) -> CGFloat { fromTop + (toTop - fromTop) * CGFloat(spring(t).at) }
         func speed(at time: CFTimeInterval) -> CGFloat { (toTop - fromTop) * CGFloat(spring(time - began).speed) }
 
-        func openness(after t: Double) -> CGFloat {
-            guard widenTime > 0, toOpen != fromOpen else { return toOpen }
+        /// How far the change of width has got (0 … 1).
+        func widened(after t: Double) -> CGFloat {
+            guard widenTime > 0 else { return 1 }
             let x = max(0, min(1, (t - widenDelay) / widenTime))
             // The curve's time for this x (Newton's method on the cubic), then its y.
             func bez(_ u: Double, _ a: Double, _ b: Double) -> Double { 3 * (1 - u) * (1 - u) * u * a + 3 * (1 - u) * u * u * b + u * u * u }
@@ -399,7 +467,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
                 guard abs(d) > 1e-6 else { break }
                 u = max(0, min(1, u - (bez(u, curve.0, curve.2) - x) / d))
             }
-            return fromOpen + (toOpen - fromOpen) * CGFloat(bez(u, curve.1, curve.3))
+            return CGFloat(bez(u, curve.1, curve.3))
         }
     }
 
@@ -441,6 +509,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     }
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if g is UITapGestureRecognizer { return detent == .peek && nav.topViewController !== home && !(mover?.isRunning ?? false) }
         // Leave sideways swipes to the photo strip, row actions and the back gesture.
         guard let pan = g as? UIPanGestureRecognizer else { return true }
         let v = pan.velocity(in: container)
@@ -510,8 +579,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             let v = sheetLed ? g.velocity(in: host).y : 0
             let projected = topConstraint.constant + v * 0.18
             let target = Detent.allCases.min { abs(top(for: $0) - projected) < abs(top(for: $1) - projected) } ?? .medium
-            // Down to the bar is back to the search bar, whatever was showing.
-            if target == .peek { close(velocity: v) } else { move(to: target, velocity: v) }
+            // Down to the bar keeps what's showing: the search stays in the bar, a page shows its header.
+            move(to: target, velocity: v)
         default: break
         }
     }
@@ -590,7 +659,7 @@ final class SheetView: UIView {
         let floor = contentFloor()
         let width = max(b.width, floor.width)
         content.frame = CGRect(x: (b.width - width) / 2, y: 0, width: width, height: max(b.height, floor.height, heldHeight))
-        grabber.frame = CGRect(x: (b.width - 36) / 2, y: 6, width: 36, height: 5)
+        grabber.frame = CGRect(x: (b.width - 36) / 2, y: 5, width: 36, height: 5)
         grabber.alpha = open
 
         // The hairline, in two halves that meet in the middle: each follows its own corner radius.

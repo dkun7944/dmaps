@@ -2,12 +2,14 @@ import MapKit
 import UIKit
 
 /// One place: photos first (they show the vibe), then the facts you act on, then hours and reviews.
-final class PlaceViewController: UIViewController {
+final class PlaceViewController: UIViewController, SheetPage {
     private(set) var place: Place
     private weak var sheet: SheetController?
     private let scroll = UIScrollView()
     private let stack = UIStackView()
     private var bar: TopBar!
+    private var sheetBar: SheetBar!
+    private var openness: CGFloat = 1
     private let photos = PhotoStrip()
     private let name = UILabel.make(Theme.Font.title, Theme.Color.textPrimary, lines: 0)
     private let meta = UILabel.make(Theme.Font.secondary, Theme.Color.textSecondary, lines: 0)
@@ -100,8 +102,8 @@ final class PlaceViewController: UIViewController {
             self.present(PhotoViewer(photos: self.place.photos, start: i), animated: true)
         }
 
-        bar = installTopBar(progressiveBlur: false)
-        bar.backdrop?.isHidden = true   // the sheet's frost is the backdrop
+        sheetBar = SheetBar(in: self)
+        bar = sheetBar.bar
         let back: [TopBar.Item] = navigationController?.viewControllers.first === self ? []
             : [.button("chevron.left", "Back") { [weak self] in self?.navigationController?.popViewController(animated: true) }]
         bar.set(left: back, right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
@@ -109,6 +111,16 @@ final class PlaceViewController: UIViewController {
         // (A page made ahead of time gets the buttons every place has, and asks for nothing.)
         render()
         if !blank { begin() }
+    }
+
+    /// Collapsed, the page is its bar with the place's name in it; the name fades out of the bar as
+    /// the page opens under it (where the name is the heading).
+    func setOpenness(_ p: CGFloat, side: CGFloat) {
+        openness = p
+        guard isViewLoaded else { return }
+        sheetBar.set(p, side: side)
+        scroll.alpha = p
+        bar.titleLabel.alpha = 1 - p
     }
 
     /// Which place the page is on, counting from the first: an answer that comes back for an
@@ -261,6 +273,8 @@ final class PlaceViewController: UIViewController {
     /// was tapped): what's new fades in, and what's there already is left as it is.
     private func render(fading: Bool = false) {
         name.text = tappedName ?? place.name
+        bar.title = name.text
+        bar.titleLabel.alpha = 1 - openness
         meta.attributedText = PlaceCell.metaLine(place)
         status.attributedText = PlaceCell.statusLine(place, walk: sheet?.mapController?.walkText(to: place))
         photos.photos = place.photos

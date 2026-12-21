@@ -1,7 +1,7 @@
 import UIKit
 
 /// The list in the sheet: search results or saved places, styled like DMail's mailbox rows.
-final class ResultsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching {
+final class ResultsViewController: UIViewController, SheetPage, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching {
     enum State {
         case loading(String)
         case places(title: String, [Place])
@@ -14,6 +14,8 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let message = UILabel.make(Theme.Font.secondary, Theme.Color.textSecondary, lines: 0)
     private var bar: TopBar!
+    private var sheetBar: SheetBar!
+    private var openness: CGFloat = 1
     private var places: [Place] = []
     private var state = State.loading("")
 
@@ -43,8 +45,8 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
             message.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.xl),
         ])
 
-        bar = installTopBar(progressiveBlur: false)
-        bar.backdrop?.isHidden = true   // the sheet's frost is the backdrop
+        sheetBar = SheetBar(in: self)
+        bar = sheetBar.bar
         bar.set(left: [], right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
         NotificationCenter.default.addObserver(forName: Favorites.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -58,6 +60,13 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         table.releaseSelection(alongside: transitionCoordinator)
+    }
+
+    func setOpenness(_ p: CGFloat, side: CGFloat) {
+        openness = p
+        guard isViewLoaded else { return }
+        sheetBar.set(p, side: side)
+        table.alpha = p
     }
 
     func show(_ s: State) {
@@ -99,7 +108,7 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: PlaceCell.id, for: indexPath) as! PlaceCell
         let p = places[indexPath.row]
-        cell.configure(p, walk: sheet?.mapController?.walkText(to: p), last: indexPath.row == places.count - 1)
+        cell.configure(p, walk: sheet?.mapController?.walkText(to: p))
         return cell
     }
 
@@ -110,7 +119,7 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         // The row stays lit while its page comes over it, and lets go when the list is back.
-        sheet?.mapController?.open(places[indexPath.row])
+        sheet?.mapController?.open(places[indexPath.row], centered: true)
     }
 
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
@@ -144,10 +153,9 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
     private let strip = UIScrollView()
     private let photos = UIStackView()
     private var stripHeight: NSLayoutConstraint!
-    private let separator = UIView()
     private var photoTasks: [Task<Void, Never>] = []
 
-    static let photoSize = CGSize(width: 116, height: 88)
+    static let photoSize = CGSize(width: 148, height: 112)
     static let maxPhotos = 6
     /// How many of a row's photos are fetched with the row: the ones in view and the next. The rest
     /// are fetched when the strip is scrolled to them (each photo fetched is one Google charges for).
@@ -161,7 +169,6 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         clearListBackground(highlight: Theme.Color.selection)
-        separator.backgroundColor = Theme.Color.separator
 
         let text = UIStackView(arrangedSubviews: [name, meta, status])
         text.axis = .vertical
@@ -182,27 +189,21 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
         let stack = UIStackView(arrangedSubviews: [text, strip])
         stack.axis = .vertical
         stack.spacing = Theme.Space.s
-        for v in [stack, separator] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            contentView.addSubview(v)
-        }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
         contentView.clipsToBounds = true
         stripHeight = strip.heightAnchor.constraint(equalToConstant: Self.photoSize.height)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Theme.Space.gutter),
             stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Theme.Space.gutter),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Theme.Space.m + 2),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -Theme.Space.m - 2),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Theme.Space.m),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -Theme.Space.m),
             stripHeight,
             photos.leadingAnchor.constraint(equalTo: strip.contentLayoutGuide.leadingAnchor),
             photos.trailingAnchor.constraint(equalTo: strip.contentLayoutGuide.trailingAnchor),
             photos.topAnchor.constraint(equalTo: strip.contentLayoutGuide.topAnchor),
             photos.bottomAnchor.constraint(equalTo: strip.contentLayoutGuide.bottomAnchor),
             photos.heightAnchor.constraint(equalTo: strip.frameLayoutGuide.heightAnchor),
-            separator.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Theme.Space.gutter),
-            separator.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            separator.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
         ])
     }
 
@@ -237,11 +238,10 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { loadPhotos() }
 
-    func configure(_ p: Place, walk: String?, last: Bool) {
+    func configure(_ p: Place, walk: String?) {
         name.text = p.name
         meta.attributedText = Self.metaLine(p)
         status.attributedText = Self.statusLine(p, walk: walk)
-        separator.isHidden = last
         let list = Array(p.photos.prefix(Self.maxPhotos))
         strip.isHidden = list.isEmpty
         stripHeight.constant = list.isEmpty ? 0 : Self.photoSize.height

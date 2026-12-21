@@ -3,22 +3,23 @@ import UIKit
 /// The sheet's first screen, like Apple Maps: collapsed it's just the search bar at the bottom of the
 /// screen; pulled up it shows saved lists, recent searches and everyday searches. While typing, it
 /// lists matching saved places and searches.
-final class HomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UITextFieldDelegate {
+final class HomeViewController: UIViewController, SheetPage, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UITextFieldDelegate {
     weak var sheet: SheetController?
 
     /// Collapsed, the sheet itself is the search bar: the field sits on the frost with a small margin.
     /// Opened, the field gets its own soft fill and drops a little to clear the grabber.
     static let pad: CGFloat = 14
-    static let collapsedPad: CGFloat = 7
+    static let collapsedPad: CGFloat = 4
     /// Open, the field sits the same distance from the sheet's left, right and top edges (clearing the
     /// grabber); collapsed it's `collapsedPad` all round. Between, it follows the sheet.
-    static let openPad: CGFloat = 16
+    static let openPad: CGFloat = 14
     private var openness: CGFloat = 0
     /// How far in from this screen's sides the collapsed bar's ends are. (The screen keeps the open
     /// sheet's width; collapsed, the sheet is a narrower window onto the middle of it.)
     private var side: CGFloat = 0
     private var closeShown = false
-    static let fieldHeight: CGFloat = 48
+    /// The same height as the buttons over the map.
+    static let fieldHeight: CGFloat = Theme.Size.control
     static var collapsedHeight: CGFloat { collapsedPad * 2 + fieldHeight }
     private lazy var fieldTop = fieldBox.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.collapsedPad)
     private let fieldFill = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.1) : UIColor(white: 0, alpha: 0.06) }
@@ -119,7 +120,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         table.accessibilityIdentifier = SheetController.scrollID
         table.register(UITableViewCell.self, forCellReuseIdentifier: "row")
         table.register(PlaceCell.self, forCellReuseIdentifier: PlaceCell.id)
-        table.estimatedRowHeight = 190
+        table.estimatedRowHeight = 200
         spinner.hidesWhenStopped = true
         table.backgroundView = {
             let v = UIView()
@@ -363,7 +364,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
             spinner.startAnimating()
             return []
         case .places(_, let list)?:
-            return [(nil, list.map { p in Row(title: p.name, place: p) { [weak self] in self?.sheet?.mapController?.open(p) } })]
+            return [(nil, list.map { p in Row(title: p.name, place: p) { [weak self] in self?.sheet?.mapController?.open(p, centered: true) } })]
         case .failed(let err)?:
             return [(nil, [Row(title: err, symbol: "exclamationmark.triangle") {}])]
         case nil:
@@ -401,8 +402,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         let row = sections[indexPath.section].1[indexPath.row]
         if let p = row.place {
             let cell = tableView.dequeueReusableCell(withIdentifier: PlaceCell.id, for: indexPath) as! PlaceCell
-            let rows = sections[indexPath.section].1
-            cell.configure(p, walk: sheet?.mapController?.walkText(to: p), last: indexPath.row == rows.count - 1)
+            cell.configure(p, walk: sheet?.mapController?.walkText(to: p))
             return cell
         }
         let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)

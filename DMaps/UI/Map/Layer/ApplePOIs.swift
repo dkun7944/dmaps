@@ -83,11 +83,10 @@ enum ApplePOIStyle {
 /// no order). So each area is searched by category, and a place's spot in its list is how well known
 /// it's taken to be.
 ///
-/// Which show at a zoom: a place shows when no better-known place of its kind is within a fifth of the
-/// screen's height, and none of any kind within a ninth. That spreads them evenly whatever the
-/// searches happened to return (a list of 25 restaurants on one block shows as one until the map is
-/// zoomed in), it only ever adds places on the way in, and it doesn't depend on where the screen is:
-/// going away and coming back, or out and back in, comes to the same places.
+/// Which show at a zoom: a place shows when no better-known place is within a set part of the screen's
+/// height (see `spacing`). Looking at a few blocks, that's everything known; further out the lesser
+/// ones thin away. It only ever adds places on the way in, and it doesn't depend on where the screen
+/// is: going away and coming back, or out and back in, comes to the same places.
 ///
 /// Apple allows an app 50 searches a minute and refuses the rest (measured: the 51st fails). So the
 /// searches are rationed, and never repeated:
@@ -108,13 +107,16 @@ final class ApplePOIStore {
     var onChange: (() -> Void)?
 
     static let maxSpan = 0.06
-    /// A place shows when no better-known one of its kind is within this much of the screen's height
-    /// (eight or so of a kind on a screen at the most), and none of any kind within this much (twenty
-    /// or so in all).
-    private static let spacing = 0.2
-    private static let spacingAll = 0.075
-    /// A stop for the worst case (places that stay on while better ones arrive around them).
-    static let maxShown = 70
+    /// A place shows when no better-known one is within this much of the screen's height. Looking at
+    /// a few blocks that's the width of a small pin, so everything known shows (the map layer draws
+    /// the ones without room as small pins, without their names). Further out it grows, and the
+    /// lesser places thin away a few at a time.
+    private static func spacing(span: Double) -> Double {
+        let t = max(0, min(1, (span - 0.012) / (0.04 - 0.012)))
+        return 0.02 + (0.075 - 0.02) * t
+    }
+    /// A stop for the worst case.
+    static let maxShown = 400
 
     init() { restore() }
 
@@ -193,7 +195,7 @@ final class ApplePOIStore {
         let b = MKMapPoint(CLLocationCoordinate2D(latitude: r.center.latitude - r.span.latitudeDelta * pad, longitude: r.center.longitude + r.span.longitudeDelta * pad))
         func inView(_ p: MKMapPoint) -> Bool { p.x > a.x && p.x < b.x && p.y > a.y && p.y < b.y }
         let height = (b.y - a.y) / (2 * pad)
-        let need = Self.spacing * height, needAll = Self.spacingAll * height
+        let need = Self.spacing(span: span) * height, needAll = need
         // Already showing stays showing while it's in view, unless the map zoomed out well past the
         // zoom it appeared at: panning, or new search results arriving, never takes one away. (Each
         // lets go at its own point on the way out, so they thin a few at a time, not all at once.)

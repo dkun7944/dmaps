@@ -46,7 +46,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 #if DEBUG
 /// `DMAPS_SCREEN` opens a screen at launch for screenshots (see scripts/shots.sh):
 /// `map`, `home`, `home:<typed>`, `results:<query>`, `place:<query>` (first result), `saved`, `saved:<list>`,
-/// `photos:<query>`, `details:<query>` (first result, sheet all the way up), `focus` (the search field,
+/// `photos:<query>`, `details:<query>` (first result, sheet all the way up), `peek:<query>` and `peekplace:<query>` (the sheet let down to its bar), `focus` (the search field,
 /// keyboard up); or moves the map on its own for recordings
 /// (see scripts/record-app.sh): `tour` (search, two places, back), `roam`, `zoom`, `pan`, `throttle`.
 enum DebugScreens {
@@ -78,6 +78,13 @@ enum DebugScreens {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     map.debugHome().sheet?.setDetent(.large)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { map.debugOpenResult(0) }
+                }
+            case "peek", "peekplace":
+                // A search (or its first result's page) with the sheet let down to its bar.
+                map.search(arg)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    if parts[0] == "peekplace" { map.debugOpenResult(0) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { map.debugHome().sheet?.setDetent(.peek) }
                 }
             case "saved":
                 map.showSaved(list: arg == "coffee" ? nil : arg)

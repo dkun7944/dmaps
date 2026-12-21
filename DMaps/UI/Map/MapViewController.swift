@@ -148,6 +148,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         searchedRegion = map.region
         hideSearchAreaButton()
         searchTask?.cancel()
+        refreshApplePOIs()
         let sheet = showSheet()
         sheet.home.showSearch(.loading(q))
         if !live { sheet.showHome() }
@@ -182,6 +183,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         savedList = nil
         hideSearchAreaButton()
         reloadPins()
+        refreshApplePOIs()
     }
 
     // MARK: Sheet
@@ -230,7 +232,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     var debugMap: MKMapView { map }
 
     func debugHome() -> HomeViewController { showSheet().home }
-    func debugOpenResult(_ i: Int) { if results.indices.contains(i) { open(results[i]) } }
+    func debugOpenResult(_ i: Int) { if results.indices.contains(i) { open(results[i], centered: true) } }
     func debugBack() { sheet?.nav.popViewController(animated: true) }
 
     func debugFocusSearch() {
@@ -248,14 +250,15 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     }
     #endif
 
-    /// From a pin or a row: the place opens in the sheet and its pin is selected.
-    func open(_ place: Place) {
+    /// From a pin or a row: the place opens in the sheet and its pin is selected. `centered` (from a
+    /// row): the map moves to put the place in the middle of what shows above the sheet.
+    func open(_ place: Place, centered: Bool = false) {
         debugMark("open \(place.name)")
         let s = showSheet()
         if let current = s.nav.topViewController as? PlaceViewController, current.place.id == place.id { return }
         placeLayer.select(.ours(place))
         s.openPlace(place)
-        keepVisible(place.coordinate)
+        keepVisible(place.coordinate, centered: centered)
     }
 
     /// One of Apple's places was tapped. Its pin is selected and its page opens at once, with what
@@ -286,7 +289,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// Brings a selected place's pin (the balloon, and the name under it) clear of the sheet, the
     /// buttons and the screen's edges. The map moves no further than that takes; a place that was
     /// off screen altogether goes to the middle of the map that's left above the sheet.
-    private func keepVisible(_ c: CLLocationCoordinate2D) {
+    private func keepVisible(_ c: CLLocationCoordinate2D, centered: Bool = false) {
         let pt = map.convert(c, toPointTo: view)
         let top = view.safeAreaInsets.top + Theme.Space.s
         let bottom = (sheet?.restingTop(.medium) ?? view.bounds.height * 0.48) - Theme.Space.l
@@ -296,7 +299,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         // top down to a line of name under it.
         let up = Sprites.balloonHead + Sprites.balloonTip + 4, down: CGFloat = 24, half: CGFloat = 30
         var to = pt
-        if !view.bounds.insetBy(dx: -40, dy: -40).contains(pt) {
+        if centered || !view.bounds.insetBy(dx: -40, dy: -40).contains(pt) {
             to = CGPoint(x: free.midX, y: free.midY + (up - down) / 2)
         } else {
             to.x = min(max(to.x, free.minX + half), free.maxX - half)
@@ -359,10 +362,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         #endif
     }
 
-    /// Apple's places near what's on screen, from what's been looked up so far; none while zoomed out.
+    /// Apple's places near what's on screen, from what's been looked up so far; none while zoomed out,
+    /// and none during a search: then the map shows the results and nothing else.
     private func refreshApplePOIs() {
         let r = map.region
-        guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn else { return placeLayer.setApple([]) }
+        guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn, query == nil else { return placeLayer.setApple([]) }
         heldBack = zoomAhead > 1.03
         placeLayer.setApple(applePOIs.shown(in: r, zoomingOutBy: zoomAhead))
     }

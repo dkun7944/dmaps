@@ -184,6 +184,12 @@ final class TopBar: UIView {
     private let right = UIView()
     private var centerContent: UIView?
     private var centerLeading: NSLayoutConstraint?
+    private lazy var leftLeading = left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.Space.gutter)
+    private lazy var rightTrailing = right.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.Space.gutter)
+    /// How far the groups sit in from the bar's ends.
+    var gutter: CGFloat = Theme.Space.gutter {
+        didSet { leftLeading.constant = gutter; rightTrailing.constant = -gutter }
+    }
 
     /// Title constraints only apply while there is a title, so an empty one never limits the groups.
     private var titleConstraints: [NSLayoutConstraint] = []
@@ -208,10 +214,10 @@ final class TopBar: UIView {
         }
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Theme.Size.control),
-            left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.Space.gutter),
+            leftLeading,
             left.topAnchor.constraint(equalTo: topAnchor),
             left.bottomAnchor.constraint(equalTo: bottomAnchor),
-            right.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.Space.gutter),
+            rightTrailing,
             right.topAnchor.constraint(equalTo: topAnchor),
             right.bottomAnchor.constraint(equalTo: bottomAnchor),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
