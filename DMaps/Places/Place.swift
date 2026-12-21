@@ -41,6 +41,30 @@ struct Place: Codable, Hashable, Identifiable {
     var utcOffset: Int? = nil
     /// Google lists it as permanently closed.
     var closedForGood: Bool? = nil
+    /// What a visit costs, in money: "$10–20".
+    var priceRange: String? = nil
+    /// Google's summaries written by its AI: of the place, and of what its reviews say; and the
+    /// line Google asks to be shown with them ("Summarized with Gemini").
+    var aiSummary: String? = nil
+    var reviewSummary: String? = nil
+    var aiCredit: String? = nil
+    /// Days in the coming week whose hours aren't the usual ones (holidays), as "2026-12-25".
+    var specialDays: [String]? = nil
+    /// Hours for something other than being open: the kitchen, happy hour, delivery…
+    var otherHours: [OtherHours]? = nil
+    var reservable: Bool? = nil
+    /// The menu and the booking page, from the place's own website (see SiteLinks); and whether
+    /// the site has been looked through for them.
+    var menuURL: URL? = nil
+    var reserveURL: URL? = nil
+    var linksChecked: Bool? = nil
+
+    struct OtherHours: Codable, Hashable {
+        /// "Kitchen", "Happy hour"…
+        var kind: String
+        /// As `weekdayHours`.
+        var lines: [String]
+    }
 
     /// One open stretch in the week, in minutes from Sunday 00:00. No close means open around the clock.
     struct Period: Codable, Hashable {
@@ -79,6 +103,7 @@ struct Place: Codable, Hashable, Identifiable {
     var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
 
     var priceText: String? {
+        if let priceRange { return priceRange }
         guard let p = priceLevel, p > 0 else { return nil }
         return String(repeating: "$", count: p)
     }
@@ -178,6 +203,34 @@ extension Place {
         website = (j["websiteUri"] as? String).flatMap(URL.init(string:))
         googleMapsURL = (j["googleMapsUri"] as? String).flatMap(URL.init(string:))
         summary = (j["editorialSummary"] as? [String: Any])?["text"] as? String
+        func text(_ any: Any?) -> String? { (any as? [String: Any])?["text"] as? String }
+        let generated = j["generativeSummary"] as? [String: Any], fromReviews = j["reviewSummary"] as? [String: Any]
+        aiSummary = text(generated?["overview"])
+        reviewSummary = text(fromReviews?["text"])
+        aiCredit = text(fromReviews?["disclosureText"]) ?? text(generated?["disclosureText"])
+        if let range = j["priceRange"] as? [String: Any] {
+            func money(_ any: Any?) -> (String, String)? {
+                guard let m = any as? [String: Any], let units = m["units"] as? String else { return nil }
+                let code = m["currencyCode"] as? String ?? "USD"
+                return (code == "USD" ? "$" : code + " ", units)
+            }
+            if let lo = money(range["startPrice"]) {
+                priceRange = money(range["endPrice"]).map { "\(lo.0)\(lo.1)–\($0.1)" } ?? "\(lo.0)\(lo.1)+"
+            }
+        }
+        let special = (current?["specialDays"] as? [[String: Any]] ?? []).compactMap { d -> String? in
+            guard let date = d["date"] as? [String: Any], let y = date["year"] as? Int, let m = date["month"] as? Int, let day = date["day"] as? Int else { return nil }
+            return String(format: "%04d-%02d-%02d", y, m, day)
+        }
+        specialDays = special.isEmpty ? nil : special
+        // This week's, where Google has them; otherwise the usual ones.
+        let secondary = (j["currentSecondaryOpeningHours"] ?? j["regularSecondaryOpeningHours"]) as? [[String: Any]] ?? []
+        let other = secondary.compactMap { h -> OtherHours? in
+            guard let lines = h["weekdayDescriptions"] as? [String], !lines.isEmpty, let type = h["secondaryHoursType"] as? String else { return nil }
+            return OtherHours(kind: Self.hoursKinds[type] ?? type.replacingOccurrences(of: "_", with: " ").capitalized, lines: lines)
+        }
+        otherHours = other.isEmpty ? nil : other
+        reservable = j["reservable"] as? Bool
         photos = (j["photos"] as? [[String: Any]] ?? []).compactMap { p in
             guard let n = p["name"] as? String else { return nil }
             let author = ((p["authorAttributions"] as? [[String: Any]])?.first?["displayName"]) as? String
@@ -191,6 +244,12 @@ extension Place {
                           when: r["relativePublishTimeDescription"] as? String ?? "")
         }
     }
+
+    private static let hoursKinds = [
+        "KITCHEN": "Kitchen", "HAPPY_HOUR": "Happy hour", "BRUNCH": "Brunch", "BREAKFAST": "Breakfast", "LUNCH": "Lunch",
+        "DINNER": "Dinner", "DELIVERY": "Delivery", "TAKEOUT": "Takeout", "PICKUP": "Pickup", "DRIVE_THROUGH": "Drive-through",
+        "SENIOR_HOURS": "Senior hours", "ACCESS": "Access", "ONLINE_SERVICE_HOURS": "Online service",
+    ]
 
     private static func price(_ s: String) -> Int? {
         ["PRICE_LEVEL_FREE": 0, "PRICE_LEVEL_INEXPENSIVE": 1, "PRICE_LEVEL_MODERATE": 2,
@@ -207,6 +266,7 @@ extension Place {
         if p.periods == nil { p.periods = periods }
         if p.utcOffset == nil { p.utcOffset = utcOffset }
         if p.types == nil { p.types = types }
+        if p.linksChecked == nil { p.menuURL = menuURL; p.reserveURL = reserveURL; p.linksChecked = linksChecked }
         return p
     }
 }

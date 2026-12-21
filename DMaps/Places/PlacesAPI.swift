@@ -35,6 +35,7 @@ enum PlacesAPI {
         "nationalPhoneNumber", "websiteUri", "editorialSummary", "reviews",
         "servesCoffee", "servesCocktails", "servesWine", "servesBeer", "servesDessert", "servesBreakfast",
         "servesBrunch", "servesVegetarianFood", "servesDinner", "servesLunch",
+        "regularSecondaryOpeningHours", "currentSecondaryOpeningHours", "generativeSummary", "reviewSummary", "priceRange", "reservable",
     ]
 
     /// Searches inside `region` only: results never come from outside what's on screen.
@@ -287,7 +288,7 @@ final class DetailsCache {
     private static let keepFor: TimeInterval = 60 * 86400
     private static let most = 1500
     private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("place-details-1.json")
+        .appendingPathComponent("place-details-2.json")
     private var saveTask: Task<Void, Never>?
 
     private init() {

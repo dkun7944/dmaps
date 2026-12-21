@@ -246,9 +246,25 @@ final class PlaceViewController: UIViewController, SheetPage {
     }
 
     /// Details add what a search leaves out (reviews, hours, phone…).
+    /// The menu and booking links, from the place's website: looked for once, and kept with its details.
+    private func findLinks() {
+        guard place.linksChecked != true, let site = place.website, !PlacesAPI.isDemo else { return }
+        let turn = self.turn, id = place.id
+        Task { [weak self] in
+            guard let found = await SiteLinks.find(site), let self, self.turn == turn, self.place.id == id else { return }
+            var p = self.place
+            p.menuURL = found.menu; p.reserveURL = found.reserve; p.linksChecked = true
+            DetailsCache.shared.store(p)
+            await self.stillness()
+            guard self.turn == turn, self.place.id == id else { return }
+            self.place = p
+            self.render(fading: true)
+        }
+    }
+
     private func loadDetails() {
         // Fetched before, and not long ago: it's all showing already.
-        guard !DetailsCache.shared.isFresh(place.id) else { return }
+        guard !DetailsCache.shared.isFresh(place.id) else { return findLinks() }
         let turn = self.turn
         Task { [weak self] in
             guard let self else { return }
@@ -261,6 +277,7 @@ final class PlaceViewController: UIViewController, SheetPage {
                 self.place = full
                 Favorites.shared.refresh(full)
                 self.render(fading: true)
+                self.findLinks()
             } catch {
                 // The search already gave the essentials; details are a bonus.
             }
@@ -308,6 +325,14 @@ final class PlaceViewController: UIViewController, SheetPage {
                 self.render(fading: true)
             }
         }))
+        // Booking: the place's own booking page if its site has one; else, for a place Google says
+        // takes reservations, its page on Google Maps, which has the button.
+        if let book = place.reserveURL ?? (place.reservable == true ? place.googleMapsURL : nil) {
+            wanted.append(("reserve:\(book)", { Self.secondaryPill("Reserve", symbol: "calendar") { UIApplication.shared.open(book) } }))
+        }
+        if let menu = place.menuURL {
+            wanted.append(("menu:\(menu)", { Self.secondaryPill("Menu", symbol: "menucard") { UIApplication.shared.open(menu) } }))
+        }
         if let phone = place.phone, let url = URL(string: "tel:\(phone.filter { $0.isNumber || $0 == "+" })") {
             wanted.append(("call:\(url)", { Self.secondaryPill("Call", symbol: "phone") { UIApplication.shared.open(url) } }))
         }
@@ -391,8 +416,32 @@ final class PlaceViewController: UIViewController, SheetPage {
                 return l
             }))
         }
+        // Google's AI on the place (when there's no summary written by a person) and on its reviews,
+        // with the line Google asks for under them.
+        let ai = [place.summary == nil ? place.aiSummary : nil, place.reviewSummary].compactMap { $0 }
+        if !ai.isEmpty {
+            let credit = place.aiCredit ?? "Summarized by Google's AI"
+            wanted.append(("ai:" + ai.joined(separator: "|"), { [unowned self] in
+                let s = UIStackView()
+                s.axis = .vertical
+                s.spacing = Theme.Space.s
+                for t in ai {
+                    let l = UILabel.make(Theme.Font.body, Theme.Color.textPrimary, lines: 0)
+                    l.text = t
+                    s.addArrangedSubview(l)
+                }
+                let c = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary, lines: 0)
+                c.text = credit
+                s.addArrangedSubview(c)
+                return self.section("What people say", s)
+            }))
+        }
         if let hours = place.weekdayHours, !hours.isEmpty {
-            wanted.append(("hours:" + hours.joined(separator: "\n"), { [unowned self] in self.section("Hours", self.hoursView(hours)) }))
+            let special = place.specialDays ?? []
+            wanted.append(("hours:" + hours.joined(separator: "\n") + special.joined(), { [unowned self] in self.section("Hours", self.hoursView(hours, special: special)) }))
+        }
+        for other in place.otherHours ?? [] {
+            wanted.append(("hours:\(other.kind):" + other.lines.joined(separator: "\n"), { [unowned self] in self.section(other.kind, self.hoursView(other.lines)) }))
         }
         if let address = place.address {
             wanted.append(("address:" + address, { [unowned self] in self.section("Address", self.addressView(address)) }))
@@ -566,7 +615,20 @@ final class PlaceViewController: UIViewController, SheetPage {
     }
 
     /// Google's lines ("Monday: 7:00 AM – 7:00 PM") as a two-column table, today in bold.
-    private func hoursView(_ lines: [String]) -> UIView {
+    /// `special`: dates in the coming week ("2026-12-25") whose hours aren't the usual ones; those days say so.
+    private func hoursView(_ lines: [String], special: [String] = []) -> UIView {
+        // Each row is the next day with that name, counting from today.
+        var marked: Set<Int> = []
+        if !special.isEmpty {
+            let cal = Calendar.current, f = DateFormatter()
+            f.calendar = Calendar(identifier: .gregorian)
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd"
+            for ahead in 0..<7 {
+                guard let d = cal.date(byAdding: .day, value: ahead, to: Date()), special.contains(f.string(from: d)) else { continue }
+                marked.insert((cal.component(.weekday, from: d) + 5) % 7)
+            }
+        }
         let s = UIStackView()
         s.axis = .vertical
         s.spacing = Theme.Space.xs
@@ -580,7 +642,7 @@ final class PlaceViewController: UIViewController, SheetPage {
             day.widthAnchor.constraint(equalToConstant: 96).isActive = true
             let time = UILabel.make(isToday ? Theme.Font.secondaryDigitsStrong : Theme.Font.secondaryDigits,
                                     isToday ? Theme.Color.textPrimary : Theme.Color.textSecondary, lines: 0)
-            time.text = parts.count > 1 ? parts[1].replacingOccurrences(of: ", ", with: "\n") : ""
+            time.text = (parts.count > 1 ? parts[1].replacingOccurrences(of: ", ", with: "\n") : "") + (marked.contains(i) ? "\nHoliday hours" : "")
             let row = UIStackView(arrangedSubviews: [day, time])
             row.alignment = .top
             s.addArrangedSubview(row)
