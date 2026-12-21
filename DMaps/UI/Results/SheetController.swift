@@ -668,11 +668,12 @@ final class SheetView: UIView {
         upper.frame = b
         upper.layer.cornerRadius = top
         frost.frame = b
-        // Centered: as the sheet widens around it, it stays where it is on the screen.
-        // (All the way up the sheet is wider than it by the gap it had at the sides: what's inside
-        // keeps its width there too, and isn't laid out again.)
+        // Centered: while the sheet is narrower than at its middle stop (the collapsed bar), what's
+        // inside keeps that stop's width and stays where it is on the screen. Wider than that (the
+        // last stretch up to the top, where the sheet spreads to the screen's edges) it widens with
+        // the sheet, so its margins from the sheet's sides are the same at every stop.
         let floor = contentFloor()
-        let width = floor.width > 0 ? floor.width : b.width
+        let width = max(floor.width, b.width)
         content.frame = CGRect(x: (b.width - width) / 2, y: 0, width: width, height: max(b.height, floor.height, heldHeight))
         grabber.frame = CGRect(x: (b.width - 36) / 2, y: 5, width: 36, height: 5)
         grabber.alpha = open

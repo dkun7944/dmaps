@@ -11,8 +11,8 @@ final class BleedStack: UIStackView {
 /// The week's hours as a table, today in bold. With more than one kind of hours ("Open",
 /// "Kitchen", "Happy hour"…) a row of choices above the table picks which is shown.
 ///
-/// The text lines up with the rest of the page's; the table's ground and the picked choice's
-/// reach `pad` further out on each side. The picker scrolls out to the screen's edges.
+/// The table and the first choice start at the page's margin, like its photos and buttons, with
+/// the text `pad` inside them. The picker scrolls out to the screen's edges.
 final class HoursView: UIView {
     struct Kind { var name: String; var lines: [String] }
 
@@ -70,7 +70,7 @@ final class HoursView: UIView {
             row.alignment = .top
             row.spacing = Theme.Space.m
             row.isLayoutMarginsRelativeArrangement = true
-            row.layoutMargins = UIEdgeInsets(top: Theme.Space.s + 2, left: 0, bottom: Theme.Space.s + 2, right: 0)
+            row.layoutMargins = UIEdgeInsets(top: Theme.Space.s + 2, left: pad, bottom: Theme.Space.s + 2, right: pad)
             if i > 0 {
                 let line = UIView()
                 line.backgroundColor = Theme.Color.separator
@@ -109,8 +109,8 @@ final class HoursView: UIView {
             }
             scroll.showsHorizontalScrollIndicator = false
             scroll.clipsToBounds = false
-            // The first choice's text starts where the page's text does.
-            let side = Theme.Space.gutter - pad
+            // The first choice starts at the page's margin.
+            let side = Theme.Space.gutter
             scroll.contentInset = UIEdgeInsets(top: 0, left: side, bottom: 0, right: side)
             scroll.addSubview(pill)
             scroll.addSubview(row)
@@ -138,8 +138,8 @@ final class HoursView: UIView {
             table.bottomAnchor.constraint(equalTo: bottomAnchor),
             card.topAnchor.constraint(equalTo: table.topAnchor),
             card.bottomAnchor.constraint(equalTo: table.bottomAnchor),
-            card.leadingAnchor.constraint(equalTo: table.leadingAnchor, constant: -pad),
-            card.trailingAnchor.constraint(equalTo: table.trailingAnchor, constant: pad),
+            card.leadingAnchor.constraint(equalTo: table.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: table.trailingAnchor),
         ])
     }
 
