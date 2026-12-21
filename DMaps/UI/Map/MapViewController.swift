@@ -316,12 +316,12 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// From a pin or a row: the place opens in the sheet and its pin is selected. `centered` (from a
     /// row): the map moves to put the place in the middle of what shows above the sheet.
-    func open(_ place: Place, centered: Bool = false) {
+    func open(_ place: Place, centered: Bool = false, fromMap: Bool = false) {
         debugMark("open \(place.name)")
         let s = showSheet()
         if let current = s.nav.topViewController as? PlaceViewController, current.place.id == place.id { return }
         placeLayer.select(.ours(place))
-        s.openPlace(place)
+        s.openPlace(place, fromMap: fromMap)
         keepVisible(place.coordinate, centered: true)
     }
 
@@ -337,7 +337,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         // Opened before: it's known which Google place this is, so the page opens whole, at once.
         if let known = hours.known(a.key) {
             placeLayer.keepEmoji(a.emoji, for: known.id)
-            s.openPlace(known, title: a.name)
+            s.openPlace(known, title: a.name, fromMap: true)
             keepVisible(a.coordinate, centered: true)
             return
         }
@@ -354,7 +354,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             self?.hours.learn(best, for: a.key)
             return best
         }
-        s.openPlace(stub, finding: find)
+        s.openPlace(stub, finding: find, fromMap: true)
         keepVisible(a.coordinate, centered: true)
     }
 
@@ -522,7 +522,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         switch mark {
         case .ours(let p):
             Haptics.select()
-            open(p)
+            open(p, fromMap: true)
         case .apple(let a):
             openApple(a)
         case nil:

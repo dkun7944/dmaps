@@ -266,6 +266,9 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
     }
 
     #if DEBUG
+    /// Something's typed in the field: there are results here to come back to.
+    var searching: Bool { isViewLoaded && !(field.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+
     func debugType(_ text: String) { field.text = text; typed() }
     func debugReturn() { _ = textFieldShouldReturn(field) }
     func debugClear() { cancelTyping() }

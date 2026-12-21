@@ -108,13 +108,20 @@ final class PlaceViewController: UIViewController, SheetPage {
         name.isHidden = true
         bar.titleLabel.numberOfLines = 2
         bar.titleLabel.lineBreakMode = .byTruncatingTail
-        let back: [TopBar.Item] = navigationController?.viewControllers.first === self ? []
-            : [.button("chevron.left", "Back") { [weak self] in self?.navigationController?.popViewController(animated: true) }]
-        bar.set(left: back, right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
+        setBack(false)
 
         // (A page made ahead of time gets the buttons every place has, and asks for nothing.)
         render()
         if !blank { begin() }
+    }
+
+    /// Whether the bar has a back button: it does when there's a list to go back to, not for a
+    /// place tapped on the map with nothing but the search field under it.
+    func setBack(_ on: Bool) {
+        loadViewIfNeeded()
+        let back: [TopBar.Item] = on
+            ? [.button("chevron.left", "Back") { [weak self] in self?.navigationController?.popViewController(animated: true) }] : []
+        bar.set(left: back, right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
     }
 
     /// The place's name is in the bar, between the buttons; collapsed, the page is just that bar.
@@ -340,7 +347,12 @@ final class PlaceViewController: UIViewController, SheetPage {
             wanted.append(("website:\(site)", { Self.secondaryPill("Website", symbol: "safari") { UIApplication.shared.open(site) } }))
         }
         var have: [String: UIView] = [:]
-        for v in actions.arrangedSubviews { have[v.accessibilityIdentifier ?? ""] = v }
+        // Where each button stood, to slide it from there if a new one comes in before it.
+        var stood: [ObjectIdentifier: CGFloat] = [:]
+        for v in actions.arrangedSubviews {
+            have[v.accessibilityIdentifier ?? ""] = v
+            stood[ObjectIdentifier(v)] = v.frame.minX
+        }
         var added: [UIView] = []
         if actions.arrangedSubviews.map({ $0.accessibilityIdentifier ?? "" }) != wanted.map(\.id) {
             actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -379,9 +391,23 @@ final class PlaceViewController: UIViewController, SheetPage {
             }
         }
         if fading, !added.isEmpty {
-            UIView.performWithoutAnimation { actions.superview?.layoutIfNeeded() }
-            added.forEach { $0.alpha = 0 }
-            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { added.forEach { $0.alpha = 1 } }
+            // The buttons that were there slide over to make room, and the new ones grow into it.
+            UIView.performWithoutAnimation {
+                actions.superview?.layoutIfNeeded()
+                for v in actions.arrangedSubviews {
+                    if let x = stood[ObjectIdentifier(v)] {
+                        v.transform = CGAffineTransform(translationX: x - v.frame.minX, y: 0)
+                    } else {
+                        v.alpha = 0
+                        v.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+                    }
+                }
+            }
+            UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.actions.arrangedSubviews.forEach { $0.transform = .identity }
+            }
+            UIView.animate(withDuration: 0.2, delay: 0.06, options: [.curveEaseOut, .allowUserInteraction]) { added.forEach { $0.alpha = 1 } }
         }
 
         fillDetails(animated: fading)

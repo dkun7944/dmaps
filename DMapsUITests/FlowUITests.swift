@@ -132,6 +132,7 @@ final class FlowUITests: XCTestCase {
             app.buttons.matching(NSPredicate(format: "identifier == 'pin' AND label == %@", name)).firstMatch.tap()
             pause(2.4)
         }
+        // (A list is under the place here, so it has a back button.)
         app.buttons["Back"].firstMatch.tap(); pause(1.6)
         // A bare spot on the map: nothing opens, the list stays.
         let taken = (0..<min(pins.count, 60)).map { pins.element(boundBy: $0).frame }
@@ -196,6 +197,8 @@ final class FlowUITests: XCTestCase {
             app.buttons.matching(NSPredicate(format: "identifier == 'pin' AND label == %@", name)).firstMatch.tap()
             pause(2.2)
         }
+        // Tapped on the map, with no list under it: nothing to go back to, only the X.
+        XCTAssertFalse(app.buttons["Back"].exists, "a place tapped on the map shows a back button")
         app.buttons["Close"].firstMatch.tap(); pause(1.5)
         // Apple's places.
         app.buttons["Saved places"].tap(); pause(3.0)
