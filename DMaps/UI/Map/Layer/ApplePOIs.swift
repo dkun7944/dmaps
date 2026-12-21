@@ -687,6 +687,8 @@ extension ApplePOI {
             return "🚇"
         }
         for (word, e) in Place.nameWords where n.contains(word) { return e }
+        // A cocktail until Google says what kind of bar it is (see HoursStore.emoji).
+        if n.contains(" bar") { return "🍸" }
         return category.flatMap { Self.categoryEmoji[$0] } ?? "📍"
     }
 

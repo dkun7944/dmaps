@@ -67,7 +67,7 @@ enum PlacesAPI {
             "locationRestriction": ["circle": ["center": ["latitude": center.latitude, "longitude": center.longitude], "radius": radius]],
         ]
         var req = request("https://places.googleapis.com/v1/places:searchNearby",
-                          fields: ["id", "displayName", "location", "regularOpeningHours.periods", "utcOffsetMinutes", "businessStatus", "primaryType", "types"].map { "places.\($0)" })
+                          fields: ["id", "displayName", "location", "regularOpeningHours.periods", "utcOffsetMinutes", "businessStatus", "primaryType", "types", "priceLevel", "servesBeer", "servesCocktails", "servesWine"].map { "places.\($0)" })
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)

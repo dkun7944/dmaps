@@ -19,7 +19,9 @@ extension Place {
         // 3: the name. Whole-word-ish match on lowercased name.
         let n = " " + name.lowercased().folding(options: .diacriticInsensitive, locale: nil) + " "
         for (word, e) in Self.nameWords where n.contains(word) { return e }
-        // 4: what it serves, for generic restaurants and bars.
+        // A bar that says no more than "bar": by what it charges and pours.
+        if all.contains("bar") || n.contains(" bar") { return barEmoji }
+        // 4: what it serves, for generic restaurants.
         if let s = serves {
             for (key, e) in Self.servesOrder where s.contains(key) { return e }
         }
@@ -31,6 +33,20 @@ extension Place {
         let c = (category ?? "").lowercased()
         for (word, e) in Self.nameWords where (" " + c + " ").contains(word) { return e }
         return "📍"
+    }
+
+    /// For a plain bar: a beer for the cheap ones (dives), a cocktail for the dear ones; in between,
+    /// or with no price known, by what it pours.
+    private var barEmoji: String {
+        if let p = priceLevel, p > 0 {
+            if p <= 1 { return "🍺" }
+            if p >= 3 { return "🍸" }
+        }
+        let s = Set(serves ?? [])
+        if s.contains("cocktails") { return "🍸" }
+        if s.contains("beer") { return "🍺" }
+        if s.contains("wine") { return "🍷" }
+        return "🍸"
     }
 
     /// Types too broad to say anything on their own.
@@ -170,7 +186,8 @@ extension Place {
         ("brunch", "🥞"), ("breakfast", "🍳"), ("bistro", "🥖"), ("brasserie", "🥖"), ("boulang", "🥖"),
         ("brewery", "🍺"), ("brewing", "🍺"), ("taproom", "🍺"), ("beer", "🍺"), (" pub", "🍻"), ("tavern", "🍻"),
         ("saloon", "🍻"), ("wine", "🍷"), ("vino", "🍷"), (" sake", "🍶"), ("whisk", "🥃"), ("mezcal", "🌵"),
-        ("tiki", "🍹"), ("cocktail", "🍸"), ("lounge", "🍸"), (" bar ", "🍸"), (" bar", "🍸"),
+        ("tiki", "🍹"), ("cocktail", "🍸"), ("lounge", "🍸"), (" dive", "🍺"), ("alehouse", "🍺"), ("ale house", "🍺"),
+        ("billiard", "🎱"), ("karaoke", "🎤"),
         ("market", "🧺"), ("grocer", "🛒"), ("hardware", "🔨"), ("books", "📚"), ("records", "💿"),
         // A cuisine named outright.
         ("ristorante", "🍝"), ("cucina", "🍝"), ("italian", "🍝"), (" tavola", "🍝"), ("mexican", "🌮"), ("cantina", "🌮"),

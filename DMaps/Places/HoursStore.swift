@@ -155,10 +155,11 @@ final class HoursStore {
     // MARK: Disk
 
     private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("google-hours-3.json")
-    /// Before places' types were asked for: only its tapped places are carried over.
-    private static let oldFile = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("google-hours-2.json")
+        .appendingPathComponent("google-hours-4.json")
+    /// Before places' types, prices and drinks were asked for: only their tapped places are carried over.
+    private static let oldFiles = ["google-hours-3.json", "google-hours-2.json"].map {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent($0)
+    }
     private struct Saved: Codable {
         struct Square: Codable { var x: Int, y: Int, at: TimeInterval }
         var squares: [Square]
@@ -170,11 +171,15 @@ final class HoursStore {
     private func restore() {
         let file = Self.file
         Task { [weak self] in
-            let old = Self.oldFile
+            let old = Self.oldFiles
             let saved = await Task.detached(priority: .utility) { () -> Saved? in
                 if let s = (try? Data(contentsOf: file)).flatMap({ try? JSONDecoder().decode(Saved.self, from: $0) }) { return s }
-                let before = (try? Data(contentsOf: old)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
-                return before.map { Saved(squares: [], places: [], pinned: $0.pinned) }
+                var pinned: [String: Place] = [:]
+                for f in old {
+                    let before = (try? Data(contentsOf: f)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+                    for (k, p) in before?.pinned ?? [:] where pinned[k] == nil { pinned[k] = p }
+                }
+                return pinned.isEmpty ? nil : Saved(squares: [], places: [], pinned: pinned)
             }.value
             guard let self else { return }
             self.restored = true
