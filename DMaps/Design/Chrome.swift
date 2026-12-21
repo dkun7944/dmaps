@@ -135,24 +135,12 @@ final class ChromeCapsule: UIView {
 
     // MARK: Press feedback
 
-    /// Touch down: a single-icon capsule scales down slightly; a multi-button capsule tilts in 3D toward
-    /// the touch (that side pushes in) with a tiny scale. 0.1s in and out.
+    /// Touch down: the capsule scales down slightly (less when it holds several buttons). 0.1s in and
+    /// out. (A capsule of several used to tilt in 3D toward the touch: the frost behind it can't be
+    /// drawn tilted, and broke up into triangles for a frame or two.)
     @objc private func pressDown(_ sender: UIButton, event: UIEvent?) {
-        let multi = stack.arrangedSubviews.count > 1
-        var t = CATransform3DIdentity
-        t.m34 = -1 / 400
-        if multi, let touch = event?.allTouches?.first {
-            let p = touch.location(in: self)
-            let dx = (p.x - bounds.midX) / max(bounds.width / 2, 1)     // -1 … 1
-            let dy = (p.y - bounds.midY) / max(bounds.height / 2, 1)
-            let maxAngle: CGFloat = .pi / 180 * 10
-            t = CATransform3DRotate(t, dx * maxAngle, 0, 1, 0)          // pressed side recedes
-            t = CATransform3DRotate(t, -dy * maxAngle * 0.5, 1, 0, 0)
-            t = CATransform3DScale(t, 0.98, 0.98, 1)
-        } else {
-            t = CATransform3DScale(t, 0.92, 0.92, 1)
-        }
-        animatePress(to: t, pressed: true)
+        let s: CGFloat = stack.arrangedSubviews.count > 1 ? 0.96 : 0.92
+        animatePress(to: CATransform3DMakeScale(s, s, 1), pressed: true)
     }
 
     @objc private func pressUp() {

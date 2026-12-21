@@ -28,6 +28,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// The Saved toggle under the map controls: on shows only saved places, off only Apple's.
     private let savedToggle = ChromeCapsule()
     private var savedButton: UIButton?
+    /// Under the star: which kinds of Apple's places show.
+    private let kindFilter = ChromeCapsule()
+    private var kindButton: UIButton?
     /// Saved places on the map (rather than Apple's). Asked every frame while the map moves, so it's
     /// read once and kept here; the star writes it back to defaults.
     private var savedOn: Bool {
@@ -114,7 +117,12 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         savedButton = savedToggle.addButton(symbol: "star", label: "Saved places") { [weak self] in self?.toggleSaved() }
         updateSavedButton()
         view.addSubview(savedToggle)
+        kindButton = kindFilter.addButton(symbol: "line.3.horizontal.decrease", label: "Kinds of places", menu: { [weak self] in self?.kindMenu() ?? [] })
+        updateKindButton()
+        view.addSubview(kindFilter)
         NSLayoutConstraint.activate([
+            kindFilter.topAnchor.constraint(equalTo: savedToggle.bottomAnchor, constant: Theme.Space.s),
+            kindFilter.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
             controls.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
             controls.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Theme.Space.m),
             savedToggle.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: Theme.Space.s),
@@ -207,9 +215,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// The map buttons step aside once the sheet comes up past them, as in Apple Maps.
     func sheetTopChanged(_ top: CGFloat, animated: Bool) {
-        let hidden = top < savedToggle.frame.maxY + Theme.Space.s
+        let hidden = top < kindFilter.frame.maxY + Theme.Space.s
         guard (controls.alpha == 0) != hidden else { return }
-        let change = { self.controls.alpha = hidden ? 0 : 1; self.savedToggle.alpha = hidden ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
+        let change = { self.controls.alpha = hidden ? 0 : 1; self.savedToggle.alpha = hidden ? 0 : 1; self.kindFilter.alpha = hidden ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
         animated ? UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState], animations: change) : change()
         updateObstacles()
     }
@@ -306,7 +314,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             to.y = min(max(to.y, free.minY + up), free.maxY - down)
             // The buttons run down the right edge: step out to their left, or to under them,
             // whichever is nearer.
-            let buttons = controls.alpha > 0.01 ? controls.frame.union(savedToggle.frame).insetBy(dx: -Theme.Space.s, dy: -Theme.Space.s) : .null
+            let buttons = controls.alpha > 0.01 ? controls.frame.union(kindFilter.frame).insetBy(dx: -Theme.Space.s, dy: -Theme.Space.s) : .null
             let box = CGRect(x: to.x - half, y: to.y - up, width: 2 * half, height: up + down)
             if box.intersects(buttons) {
                 let left = box.maxX - buttons.minX, under = buttons.maxY - box.minY
@@ -343,6 +351,32 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         wantApplePOIs()
     }
 
+    /// Each kind with a check, and one row that checks or unchecks them all. The menu stays open
+    /// while kinds are picked, and the map follows.
+    private func kindMenu() -> [MenuSection] {
+        let off = PlaceKind.hidden
+        func set(_ hidden: Set<PlaceKind>) {
+            PlaceKind.hidden = hidden
+            updateKindButton()
+            refreshApplePOIs()
+        }
+        let all = MenuEntry(title: off.isEmpty ? "Hide all" : "Show all", symbol: off.isEmpty ? "eye.slash" : "eye", keepsOpen: true) {
+            set(off.isEmpty ? Set(PlaceKind.allCases) : [])
+        }
+        return [MenuSection([all]), MenuSection(PlaceKind.allCases.map { k in
+            MenuEntry(title: k.rawValue, symbol: k.symbol, checked: !off.contains(k), keepsOpen: true) {
+                set(off.symmetricDifference([k]))
+            }
+        })]
+    }
+
+    /// Tinted while anything is filtered out.
+    private func updateKindButton() {
+        guard let b = kindButton, var c = b.configuration else { return }
+        c.baseForegroundColor = PlaceKind.hidden.isEmpty ? Theme.Color.textPrimary : Theme.Color.accent
+        b.configuration = c
+    }
+
     private func updateSavedButton() {
         guard let b = savedButton, var c = b.configuration else { return }
         c.image = Theme.symbol(savedOn ? "star.fill" : "star", size: 16, weight: .medium)
@@ -368,7 +402,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let r = map.region
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn, query == nil else { return placeLayer.setApple([]) }
         heldBack = zoomAhead > 1.03
-        placeLayer.setApple(applePOIs.shown(in: r, zoomingOutBy: zoomAhead))
+        let all = applePOIs.shown(in: r, zoomingOutBy: zoomAhead), off = PlaceKind.hidden
+        placeLayer.setApple(off.isEmpty ? all : all.filter { !off.contains(PlaceKind.of($0.category)) })
     }
     /// The last look was taken on the way out, so places coming into view were held to the zoom ahead.
     private var heldBack = false
@@ -408,7 +443,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// The buttons over the map, for the layer: names keep out from under them.
     private func updateObstacles() {
         var list: [CGRect] = []
-        if controls.alpha > 0.01 { list += [controls.frame, savedToggle.frame] }
+        if controls.alpha > 0.01 { list += [controls.frame, savedToggle.frame, kindFilter.frame] }
         if !searchAreaButton.isHidden, searchAreaButton.alpha > 0.01 { list.append(searchAreaButton.frame) }
         placeLayer.obstacles = list.map { view.convert($0, to: placeLayer) }
     }

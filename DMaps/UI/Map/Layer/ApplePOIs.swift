@@ -63,6 +63,43 @@ struct ApplePOI: Hashable, Codable {
     var weight: Double { prominence + 0.4 * Double(rank) }
 }
 
+/// The broad kinds of place the map can show or leave out (the filter button under the star).
+enum PlaceKind: String, CaseIterable {
+    case food = "Restaurants", cafes = "Cafes & bakeries", bars = "Bars", shops = "Shops", parks = "Parks",
+         sights = "Sights & culture", transit = "Transit & parking", schools = "Schools", other = "Everything else"
+
+    var symbol: String {
+        switch self {
+        case .food: return "fork.knife"
+        case .cafes: return "cup.and.saucer"
+        case .bars: return "wineglass"
+        case .shops: return "bag"
+        case .parks: return "tree"
+        case .sights: return "building.columns"
+        case .transit: return "tram"
+        case .schools: return "graduationcap"
+        case .other: return "ellipsis"
+        }
+    }
+
+    private static let kinds: [MKPointOfInterestCategory: PlaceKind] = [
+        .restaurant: .food, .cafe: .cafes, .bakery: .cafes,
+        .nightlife: .bars, .brewery: .bars, .winery: .bars, .distillery: .bars,
+        .store: .shops, .foodMarket: .shops, .pharmacy: .shops, .laundry: .shops,
+        .park: .parks, .nationalPark: .parks, .beach: .parks, .campground: .parks,
+        .museum: .sights, .theater: .sights, .movieTheater: .sights, .musicVenue: .sights, .library: .sights, .landmark: .sights,
+        .castle: .sights, .nationalMonument: .sights, .zoo: .sights, .aquarium: .sights, .amusementPark: .sights, .stadium: .sights,
+        .publicTransport: .transit, .airport: .transit, .parking: .transit, .gasStation: .transit, .evCharger: .transit, .carRental: .transit,
+        .school: .schools, .university: .schools,
+    ]
+    static func of(_ c: MKPointOfInterestCategory?) -> PlaceKind { c.flatMap { kinds[$0] } ?? .other }
+
+    /// The kinds switched off, kept between launches.
+    static var hidden: Set<PlaceKind> = Set((UserDefaults.standard.stringArray(forKey: "hiddenKinds") ?? []).compactMap(PlaceKind.init(rawValue:))) {
+        didSet { UserDefaults.standard.set(hidden.map(\.rawValue), forKey: "hiddenKinds") }
+    }
+}
+
 /// How Apple's categories rank when places crowd: transit, then landmarks and parks, then the rest.
 enum ApplePOIStyle {
     private static let ranks: [MKPointOfInterestCategory: Int] = [

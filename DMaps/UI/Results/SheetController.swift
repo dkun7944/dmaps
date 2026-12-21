@@ -67,9 +67,9 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// With a search or a place in it, the collapsed bar keeps the sheet's full width (the query, or
     /// the page's header); only the empty search bar is the short pill.
     private var wide: Bool { home.hasSearch || nav.topViewController !== home }
-    /// Collapsed, the bar sits this far above the bottom of the screen: clear of the home indicator.
+    /// Collapsed, the bar sits this far above the bottom of the screen: on the bottom safe area, above the home indicator.
     /// Open, the sheet goes down to `inset` from it.
-    private var peekGap: CGFloat { max(Self.inset, (map?.view.safeAreaInsets.bottom ?? 0) - 12) }
+    private var peekGap: CGFloat { max(Self.inset, map?.view.safeAreaInsets.bottom ?? 0) }
     private func gap(_ p: CGFloat) -> CGFloat { peekGap + (Self.inset - peekGap) * p }
     private var leading: NSLayoutConstraint!
     private var bottom: NSLayoutConstraint!

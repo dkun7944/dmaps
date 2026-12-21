@@ -258,7 +258,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let key = "g:" + p.id
             let rating = Int((p.rating ?? 3.5) * 100)
             list.append(Item(key: key, mark: .ours(p), point: MKMapPoint(p.coordinate), priority: key == chosen ? 100_000 : base + rating,
-                             name: p.name, emoji: emojiOverride[p.id] ?? emojis.of(p), ours: true, closed: p.closedForGood == true,
+                             name: p.name, emoji: emojiOverride[p.id] ?? emojis.of(p), ours: true, closed: p.closedForGood == true || p.status?.open == false,
                              labelSize: Sprites.labelLayout(p.name)))
         }
         ours.forEach(add)
