@@ -23,6 +23,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// while this is true, and doesn't show a moment later.
     var isMoving: Bool { isTouched || placeLayer.isMoving }
     private let applePOIs = ApplePOIStore()
+    /// Google's opening hours for Apple's places.
+    private let hours = HoursStore()
     /// Top right, as in Apple Maps: map style above, my location below.
     private let controls = ChromeCapsule(vertical: true)
     /// The Saved toggle under the map controls: on shows only saved places, off only Apple's.
@@ -105,6 +107,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         }
         map.addGestureRecognizer(touches)
         applePOIs.onChange = { [weak self] in self?.refreshApplePOIs() }
+        hours.onChange = { [weak self] in self?.refreshApplePOIs() }
         applyStyle()
 
         let start = ProcessInfo.processInfo.environment["DMAPS_DEMO"] == "1" || PlacesAPI.isDemo ? DemoPlaces.center
@@ -403,7 +406,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn, query == nil else { return placeLayer.setApple([]) }
         heldBack = zoomAhead > 1.03
         let all = applePOIs.shown(in: r, zoomingOutBy: zoomAhead), off = PlaceKind.hidden
-        placeLayer.setApple(off.isEmpty ? all : all.filter { !off.contains(PlaceKind.of($0.category)) })
+        let list = off.isEmpty ? all : all.filter { !off.contains(PlaceKind.of($0.category)) }
+        placeLayer.setApple(list, closed: Set(list.filter(hours.isClosed).map(\.key)))
     }
     /// The last look was taken on the way out, so places coming into view were held to the zoom ahead.
     private var heldBack = false
@@ -436,6 +440,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let r = map.visibleMapRect
         guard map.bounds.width > 0, r.width > 0, map.region.span.latitudeDelta < ApplePOIStore.maxSpan else { return }
         applePOIs.want(r, scale: Double(map.bounds.width) / r.width, eager: !savedOn, moving: moving)
+        // Their hours (paid for): only for what is being looked at, up close, with the map at rest.
+        if !moving, !savedOn, query == nil, map.region.span.latitudeDelta < 0.02 { hours.want(r) } else { hours.want(.null) }
     }
     private var lastAppleLook: CFTimeInterval = 0
     private var lastAppleSpan = Double.infinity

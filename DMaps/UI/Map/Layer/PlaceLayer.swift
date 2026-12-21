@@ -83,6 +83,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     private var ours: [Place] = []
     private var oursAreResults = false
     private var apple: [ApplePOI] = []
+    private var appleClosed: Set<String> = []
     private var selected: Mark?
     var selectedKey: String? { selected?.key }
     private var items: [Item] = []
@@ -175,10 +176,13 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         redraw()
     }
 
-    func setApple(_ pois: [ApplePOI]) {
+    /// `closed`: the keys of those known to be closed right now, which are drawn fainter.
+    func setApple(_ pois: [ApplePOI], closed: Set<String> = []) {
         // The same places as before (a pan that brought nothing new): nothing to redo.
-        guard pois.count != apple.count || !zip(pois, apple).allSatisfy({ $0.key == $1.key && $0.prominence == $1.prominence }) else { return }
+        guard closed != appleClosed || pois.count != apple.count
+                || !zip(pois, apple).allSatisfy({ $0.key == $1.key && $0.prominence == $1.prominence }) else { return }
         apple = pois
+        appleClosed = closed
         itemsDirty = true
         redraw()
     }
@@ -280,7 +284,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 if dup { continue }
             }
             list.append(Item(key: a.key, mark: .apple(a), point: a.mapPoint, priority: picked ? 100_000 : 2000 + a.rank * 300 + Int(a.prominence * 400),
-                             name: a.name, emoji: a.emoji, ours: false, closed: false, labelSize: Sprites.labelLayout(a.name)))
+                             name: a.name, emoji: a.emoji, ours: false, closed: appleClosed.contains(a.key), labelSize: Sprites.labelLayout(a.name)))
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.
         var next = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }

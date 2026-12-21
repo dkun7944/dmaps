@@ -58,6 +58,23 @@ enum PlacesAPI {
         return (json["places"] as? [[String: Any]] ?? []).compactMap(Place.init(google:))
     }
 
+    /// The best-known places around a spot, with only what it takes to tell whether each is open
+    /// (for Apple's places, see HoursStore). One Nearby Search request, 20 places at the most.
+    static func hoursNearby(_ center: CLLocationCoordinate2D, radius: Double) async throws -> [Place] {
+        let body: [String: Any] = [
+            "maxResultCount": 20,
+            "rankPreference": "POPULARITY",
+            "locationRestriction": ["circle": ["center": ["latitude": center.latitude, "longitude": center.longitude], "radius": radius]],
+        ]
+        var req = request("https://places.googleapis.com/v1/places:searchNearby",
+                          fields: ["id", "displayName", "location", "regularOpeningHours.periods", "utcOffsetMinutes", "businessStatus"].map { "places.\($0)" })
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let json = try await send(req)
+        return (json["places"] as? [[String: Any]] ?? []).compactMap(Place.init(google:))
+    }
+
     static func details(_ place: Place) async throws -> Place {
         if isDemo {
             // As long as the real thing takes, so the page fills in at the same moment it would.
