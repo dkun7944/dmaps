@@ -196,8 +196,8 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Theme.Space.gutter),
             stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Theme.Space.gutter),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Theme.Space.m),
-            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -Theme.Space.m),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Theme.Space.s),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -Theme.Space.s),
             stripHeight,
             photos.leadingAnchor.constraint(equalTo: strip.contentLayoutGuide.leadingAnchor),
             photos.trailingAnchor.constraint(equalTo: strip.contentLayoutGuide.trailingAnchor),

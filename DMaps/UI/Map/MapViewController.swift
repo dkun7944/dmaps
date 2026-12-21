@@ -292,7 +292,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private func keepVisible(_ c: CLLocationCoordinate2D, centered: Bool = false) {
         let pt = map.convert(c, toPointTo: view)
         let top = view.safeAreaInsets.top + Theme.Space.s
-        let bottom = (sheet?.restingTop(.medium) ?? view.bounds.height * 0.48) - Theme.Space.l
+        let bottom = (sheet?.restingTop(.medium) ?? view.bounds.height * 0.58) - Theme.Space.l
         let free = CGRect(x: Theme.Space.l, y: top, width: view.bounds.width - 2 * Theme.Space.l, height: bottom - top)
         guard free.height > 120 else { return }
         // What the pin takes once it's a balloon: 30pt either side of the spot, from the balloon's

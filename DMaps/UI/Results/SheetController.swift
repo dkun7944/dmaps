@@ -297,7 +297,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         let h = host.bounds.height
         switch d {
         case .large: return host.safeAreaInsets.top + Theme.Space.xs
-        case .medium: return (h * 0.48).rounded()
+        case .medium: return (h * 0.58).rounded()
         case .peek: return h - peekGap - Self.peekHeight
         }
     }

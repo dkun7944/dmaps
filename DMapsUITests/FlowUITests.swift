@@ -37,9 +37,9 @@ final class FlowUITests: XCTestCase {
         app.buttons["Back"].firstMatch.tap(); pause(1.5)
         cells.element(boundBy: 1).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap(); pause(2.0)
         // Sheet up to full and back down by dragging its top.
-        at(0.5, 0.52).press(forDuration: 0.05, thenDragTo: at(0.5, 0.12), withVelocity: XCUIGestureVelocity(900), thenHoldForDuration: 0)
+        at(0.5, 0.62).press(forDuration: 0.05, thenDragTo: at(0.5, 0.12), withVelocity: XCUIGestureVelocity(900), thenHoldForDuration: 0)
         pause(1.2)
-        at(0.5, 0.12).press(forDuration: 0.05, thenDragTo: at(0.5, 0.55), withVelocity: XCUIGestureVelocity(900), thenHoldForDuration: 0)
+        at(0.5, 0.12).press(forDuration: 0.05, thenDragTo: at(0.5, 0.65), withVelocity: XCUIGestureVelocity(900), thenHoldForDuration: 0)
         pause(1.2)
         app.buttons["Close"].firstMatch.tap(); pause(2.0)
         // Search again from the bar (it still says "coffee": cleared with the field's own button),
@@ -128,7 +128,7 @@ final class FlowUITests: XCTestCase {
         launch(["DMAPS_SAVED": "1"])
         at(0.5, 0.955).tap(); pause(1.5)
         app.typeText("coffee\n"); pause(2.5)
-        at(0.4, 0.526).tap(); pause(1.5)
+        at(0.4, 0.62).tap(); pause(1.5)
         app.buttons["Cancel"].firstMatch.tap(); pause(1.5)
         at(0.5, 0.955).tap(); pause(1.5)
         app.buttons["Cancel"].firstMatch.tap(); pause(1.0)
