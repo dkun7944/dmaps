@@ -1,3 +1,4 @@
+import CryptoKit
 import MapKit
 import UIKit
 
@@ -62,10 +63,10 @@ enum PlacesAPI {
         return Place(google: json).map(place.merged(with:)) ?? place
     }
 
-    /// Photo bytes at about `width` points wide (for this screen's scale).
-    static func photo(_ photo: Place.Photo, width: CGFloat) async throws -> Data {
+    /// Photo bytes at most `pixels` wide.
+    static func photo(_ photo: Place.Photo, pixels: Int) async throws -> Data {
         if photo.name.hasPrefix("demo:") { return DemoPlaces.photo(photo) }
-        let px = min(4800, Int(width * 3))
+        let px = min(4800, pixels)
         var comps = URLComponents(string: "https://places.googleapis.com/v1/\(photo.name)/media")!
         comps.queryItems = [URLQueryItem(name: "maxWidthPx", value: "\(px)"), URLQueryItem(name: "key", value: apiKey)]
         var req = URLRequest(url: comps.url!)
@@ -101,22 +102,92 @@ actor PhotoCache {
     static let shared = PhotoCache()
     nonisolated(unsafe) private let memory = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
-    private let dir: URL = {
+    private nonisolated let dir: URL = {
         let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("photos")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
 
+    private init() {
+        let dir = dir
+        Task.detached(priority: .utility) { Self.trim(dir) }
+    }
+
+    /// What a photo is kept under: its size bucket and Google's id for the picture, which is the
+    /// same from one response to the next. (Its name isn't: keyed by name, a photo was fetched again,
+    /// and paid for again, every time its place turned up in a new search.)
+    private nonisolated static func key(_ photo: Place.Photo, _ bucket: String) -> String { "\(bucket)-\(photo.id ?? photo.name)" }
+
+    /// The file for a key: the bucket and a digest. (Google's names run to 470 characters, and a file
+    /// name stops at 255: named after the photo, the file was never written.)
+    private nonisolated func file(_ key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent("\(key.prefix(1))-\(digest)")
+    }
+
+    /// Keeps the folder under `most` by removing the photos not looked at for the longest (a file's
+    /// date is moved up when it's read). Also clears out files from before the names were digests.
+    private nonisolated static func trim(_ dir: URL, most: Int = 400 << 20, downTo: Int = 300 << 20) {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        guard let all = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys)) else { return }
+        var kept: [(url: URL, size: Int, date: Date)] = []
+        for url in all {
+            let name = url.lastPathComponent
+            let ours = name.count == 34 && name.dropFirst(2).allSatisfy(\.isHexDigit)
+            guard ours, let v = try? url.resourceValues(forKeys: keys) else { try? fm.removeItem(at: url); continue }
+            kept.append((url, v.fileSize ?? 0, v.contentModificationDate ?? .distantPast))
+        }
+        var total = kept.reduce(0) { $0 + $1.size }
+        guard total > most else { return }
+        for f in kept.sorted(by: { $0.date < $1.date }) where total > downTo {
+            try? fm.removeItem(at: f.url)
+            total -= f.size
+        }
+    }
+
+    /// A photo's bytes from disk, if it's there; its date is moved up now and then so the ones still
+    /// being looked at aren't the ones cleared out.
+    private nonisolated static func read(_ file: URL) -> Data? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        if let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+           date.timeIntervalSinceNow < -86_400 {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        }
+        return data
+    }
+
     /// One size bucket per request width, so a thumbnail never stands in for a full-screen photo.
-    /// "m" covers the list's photo strip (116pt wide, ~350px at 3x); "l" the place page.
+    /// "m" covers the list's photo strip (116 by 88pt tiles, about 350 by 260px); "l" the place page
+    /// and full screen. `pixels`: the longest side kept in memory, and the width asked of Google.
     private nonisolated static func bucket(_ width: CGFloat) -> (key: String, pixels: Int) {
-        width > 200 ? ("l", 440) : width > 70 ? ("m", 360) : ("s", 120)
+        width > 200 ? ("l", 1320) : width > 70 ? ("m", 480) : ("s", 240)
+    }
+
+    /// Decodes a photo, scaled down to what's shown, into the screen's own pixel format: plain 8-bit
+    /// sRGB, no alpha. Done off the main thread. (An image merely "prepared for display" keeps the
+    /// file's size and color profile, and Core Animation then redraws it on the main thread the first
+    /// time it's shown: 2 to 3 ms a photo, which is what made the lists stutter.)
+    private nonisolated static func decode(_ data: Data, pixels: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: pixels,
+        ]
+        guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: small.width, height: small.height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return UIImage(cgImage: small) }
+        ctx.interpolationQuality = .high
+        ctx.draw(small, in: CGRect(x: 0, y: 0, width: small.width, height: small.height))
+        return ctx.makeImage().map { UIImage(cgImage: $0) }
     }
 
     /// Already in memory: returned at once, so a row being reused or a screen coming back shows its
     /// photos in the same frame instead of blank-then-pop.
     nonisolated func cached(_ photo: Place.Photo, width: CGFloat) -> UIImage? {
-        memory.object(forKey: "\(Self.bucket(width).key)-\(photo.name)" as NSString)
+        memory.object(forKey: Self.key(photo, Self.bucket(width).key) as NSString)
     }
 
     /// Any size of this photo already in memory, the wanted size first, then larger, then smaller: a
@@ -125,32 +196,43 @@ actor PhotoCache {
         let order = ["s", "m", "l"]
         let want = order.firstIndex(of: Self.bucket(width).key) ?? 1
         for k in [want] + Array(order.indices.filter { $0 > want }) + Array(order.indices.filter { $0 < want }.reversed()) {
-            if let img = memory.object(forKey: "\(order[k])-\(photo.name)" as NSString) { return img }
+            if let img = memory.object(forKey: Self.key(photo, order[k]) as NSString) { return img }
         }
         return nil
     }
 
     func image(_ photo: Place.Photo, width: CGFloat) async -> UIImage? {
         let (bucket, pixels) = Self.bucket(width)
-        let key = "\(bucket)-\(photo.name)"
+        let key = Self.key(photo, bucket)
         if let img = memory.object(forKey: key as NSString) { return img }
         if let task = inFlight[key] { return await task.value }
-        let file = dir.appendingPathComponent(key.replacingOccurrences(of: "/", with: "_"))
+        let file = file(key)
         let task = Task<UIImage?, Never> {
-            // Decoded here, off the main thread, so scrolling never pays for it.
-            if let data = try? Data(contentsOf: file), let img = UIImage(data: data) {
-                return await img.byPreparingForDisplay() ?? img
+            // Read and decoded here, off the main thread, so scrolling never pays for it.
+            if let img = await Task.detached(operation: { Self.read(file).flatMap { Self.decode($0, pixels: pixels) } }).value {
+                return img
             }
-            guard let data = try? await PlacesAPI.photo(photo, width: CGFloat(pixels)),
-                  let img = UIImage(data: data) else { return nil }
-            try? data.write(to: file)
-            return await img.byPreparingForDisplay() ?? img
+            guard let data = try? await PlacesAPI.photo(photo, pixels: pixels) else { return nil }
+            return await Task.detached {
+                try? data.write(to: file, options: .atomic)
+                return Self.decode(data, pixels: pixels)
+            }.value
         }
         inFlight[key] = task
         let img = await task.value
         inFlight[key] = nil
         if let img { memory.setObject(img, forKey: key as NSString) }
         return img
+    }
+}
+
+extension PhotoCache {
+    /// Gets photos into memory ahead of being shown (rows about to scroll into view, a list about to
+    /// appear), so they're there in the frame their row is.
+    nonisolated func warm(_ photos: [Place.Photo], width: CGFloat) {
+        for p in photos where cached(p, width: width) == nil {
+            Task.detached(priority: .userInitiated) { _ = await self.image(p, width: width) }
+        }
     }
 }
 

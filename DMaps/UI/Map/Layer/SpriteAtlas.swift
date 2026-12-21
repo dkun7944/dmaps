@@ -16,6 +16,12 @@ final class SpriteAtlas {
     private let side = 2048
     private var entries: [String: Entry] = [:]
     private var x = 0, y = 0, rowHeight = 0
+    /// Drawing a new sprite takes a fraction of a millisecond to a few, on the main thread, inside a
+    /// frame. So each frame may spend only so long on new ones; the rest are refused (`starved` says
+    /// so) and drawn in the frames that follow, where they fade in anyway.
+    private var spent: CFTimeInterval = 0
+    private(set) var starved = false
+    private static let perFrame: CFTimeInterval = 0.004
 
     init?(device: MTLDevice, scale: CGFloat) {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2048, height: 2048, mipmapped: false)
@@ -28,6 +34,8 @@ final class SpriteAtlas {
     /// More than ~80% used: start over before this frame's sprites are looked up.
     func beginFrame() {
         if y + rowHeight > side * 8 / 10 { reset() }
+        spent = 0
+        starved = false
     }
 
     func reset() {
@@ -38,6 +46,9 @@ final class SpriteAtlas {
     /// The sprite for `key`, drawing it first if it isn't in the atlas yet.
     func sprite(_ key: String, size: CGSize, anchor: CGPoint, draw: (CGContext) -> Void) -> Entry? {
         if let e = entries[key] { return e }
+        guard spent < Self.perFrame else { starved = true; return nil }
+        let began = CACurrentMediaTime()
+        defer { spent += CACurrentMediaTime() - began }
         let w = Int((size.width * scale).rounded(.up)) + 2, h = Int((size.height * scale).rounded(.up)) + 2
         guard w <= side, h <= side else { return nil }
         if x + w > side { x = 0; y += rowHeight; rowHeight = 0 }

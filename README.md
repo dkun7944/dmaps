@@ -53,6 +53,19 @@ Check current prices and the monthly free usage at https://developers.google.com
 | `scripts/shots.sh` | Screenshots on sample data in a "DMapsShots" simulator (`map results:coffee place:pizza photos:coffee saved`) |
 | `scripts/device.sh` | Builds, installs and launches on the connected iPhone |
 
+## Checking how it moves
+
+Debug builds only, in the "DMapsShots" simulator. `DMAPS_HUD=1` puts a millisecond clock in the corner
+of the screen and writes `Documents/hitches.log`: every missed refresh, touch and marked step, by that
+clock.
+
+| Script | What |
+|---|---|
+| `scripts/record-flow.sh <Class/test> <outdir>` | Screen recording of a `DMapsUITests/FlowUITests` flow driven with real touches (search, a place, back, pins, sheet drags, panning) |
+| `scripts/record-app.sh <outdir> <seconds> DMAPS_SCREEN=zoom` | Screen recording of the app moving its own map (`zoom`, `pan`, `roam`, `tour`) |
+| `scripts/cut.sh <outdir> <offset> <name> <from ms> <to ms> --fps 30` | Contact sheets of a stretch of a recording, by the clock in the frames, to look at an animation frame by frame |
+| `scripts/profile-flow.sh <Class/test> <outdir>` | Time Profiler trace of a flow, exported as `tp.xml` |
+
 ## Not yet
 
 Subway routes drawn on the map (MapKit has no public transit routing; would need MTA GTFS data),

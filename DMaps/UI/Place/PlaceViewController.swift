@@ -15,9 +15,24 @@ final class PlaceViewController: UIViewController {
     private let actions = UIStackView()
     private let details = UIStackView()
 
-    init(place: Place, sheet: SheetController) {
+    /// A place tapped as one of Apple's is only a name and a spot on the map at first. The page opens
+    /// at once with that, while `finding` looks for it on Google; then it either fills in, or stays as
+    /// the name and directions.
+    private enum Lookup { case none, pending, missing }
+    private var lookup = Lookup.none
+    private var finding: Task<Place?, Never>?
+    /// The name it was tapped under, kept as the title even if Google calls it something else: the
+    /// page goes on saying what the map says.
+    private var tappedName: String?
+
+    init(place: Place, sheet: SheetController, finding: Task<Place?, Never>? = nil) {
         self.place = place
         self.sheet = sheet
+        self.finding = finding
+        if finding != nil {
+            lookup = .pending
+            tappedName = place.name
+        }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -85,13 +100,98 @@ final class PlaceViewController: UIViewController {
         bar.set(left: back, right: [.button("xmark", "Close") { [weak self] in self?.sheet?.close() }])
 
         render()
+        begin()
+    }
+
+    /// Which place the page is on, counting from the first: an answer that comes back for an
+    /// earlier one is dropped.
+    private var turn = 0
+
+    /// Fetches what the page doesn't have yet: the place itself if it's only a name, then its details.
+    private func begin() {
+        guard let finding else { return loadDetails() }
+        let turn = self.turn
+        Task { [weak self] in
+            let found = await finding.value
+            guard let self, self.turn == turn else { return }
+            self.finding = nil
+            if let found { self.place = found }
+            self.lookup = found == nil ? .missing : .none
+            self.reveal()
+            if found != nil { self.loadDetails() }
+        }
+    }
+
+    /// Turns the page into another place's, where it stands (from one pin to the next). What was
+    /// there fades away as a picture while the new place's words and photos fade in under it; what
+    /// the two have in common (the bar, and the buttons that haven't moved) simply stays.
+    func show(_ next: Place, finding: Task<Place?, Never>? = nil) {
+        loadViewIfNeeded()
+        turn += 1
+        self.finding?.cancel()
+        let old = scroll.snapshotView(afterScreenUpdates: false)
+        var before: [ObjectIdentifier: CGRect] = [:]
+        for b in actions.arrangedSubviews { before[ObjectIdentifier(b)] = b.convert(b.bounds, to: view) }
+        place = next
+        self.finding = finding
+        lookup = finding == nil ? .none : .pending
+        tappedName = finding == nil ? nil : next.name
+        UIView.performWithoutAnimation {
+            photos.reset()
+            render()
+            scroll.contentOffset = CGPoint(x: 0, y: -scroll.adjustedContentInset.top)
+            view.layoutIfNeeded()
+        }
+        if let old {
+            old.frame = scroll.frame
+            old.isUserInteractionEnabled = false
+            view.insertSubview(old, aboveSubview: scroll)
+            UIView.animate(withDuration: 0.1, delay: 0, options: .curveEaseIn) { old.alpha = 0 } completion: { _ in old.removeFromSuperview() }
+        }
+        var fresh: [UIView] = [name, meta, status, photos, details]
+        for b in actions.arrangedSubviews {
+            let now = b.convert(b.bounds, to: view)
+            let same = before[ObjectIdentifier(b)].map { abs($0.minX - now.minX) < 1 && abs($0.minY - now.minY) < 1 && abs($0.width - now.width) < 1 } ?? false
+            if !same { fresh.append(b) }
+        }
+        fresh.forEach { $0.alpha = 0 }
+        UIView.animate(withDuration: 0.18, delay: 0.09, options: [.curveEaseOut, .allowUserInteraction]) { fresh.forEach { $0.alpha = 1 } }
+        begin()
+    }
+
+    /// The lookup ended: everything new fades in under the name, which stays where it is. (Nothing
+    /// that was already showing moves, and the page is laid out before any of it shows.)
+    private func reveal() {
+        // "Looking it up…" fades away rather than blinking off.
+        let note = status.snapshotView(afterScreenUpdates: false)
+        let at = status.frame
+        UIView.performWithoutAnimation {
+            render()
+            view.layoutIfNeeded()
+        }
+        if let note, let parent = status.superview {
+            note.frame = at
+            parent.addSubview(note)
+            UIView.animate(withDuration: 0.12, delay: 0, options: .curveEaseIn) { note.alpha = 0 } completion: { _ in note.removeFromSuperview() }
+        }
+        let fresh: [UIView] = [meta, status, actions, photos, details]
+        fresh.forEach { $0.alpha = 0 }
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            fresh.forEach { $0.alpha = 1 }
+        }
+    }
+
+    /// Details add what a search leaves out (reviews, hours, phone…).
+    private func loadDetails() {
+        let turn = self.turn
         Task { [weak self] in
             guard let self else { return }
             do {
                 let full = try await PlacesAPI.details(self.place)
+                guard self.turn == turn, full != self.place else { return }
                 self.place = full
                 Favorites.shared.refresh(full)
-                self.render()
+                self.render(fading: true)
             } catch {
                 // The search already gave the essentials; details are a bonus.
             }
@@ -105,48 +205,212 @@ final class PlaceViewController: UIViewController {
         return wrap
     }
 
-    private func render() {
-        name.text = place.name
+    /// `fading`: the page is showing and more has come for the same place (its details, or the star
+    /// was tapped): what's new fades in, and what's there already is left as it is.
+    private func render(fading: Bool = false) {
+        name.text = tappedName ?? place.name
         meta.attributedText = PlaceCell.metaLine(place)
         status.attributedText = PlaceCell.statusLine(place, walk: sheet?.mapController?.walkText(to: place))
         photos.photos = place.photos
         photos.isHidden = place.photos.isEmpty
 
-        actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        actions.addArrangedSubview(directionsButton())
-        let saved = Favorites.shared.contains(place)
-        actions.addArrangedSubview(Self.secondaryPill(saved ? "Saved" : "Save", symbol: saved ? "star.fill" : "star",
-                                                     tint: saved ? Theme.Color.labelPalette[2] : nil) { [weak self] in
-            guard let self else { return }
-            let now = Favorites.shared.toggle(self.place)
-            Toast.show(now ? "Saved" : "Removed from Saved", symbol: now ? "star.fill" : "star.slash.fill", in: self.view)
-            self.render()
-        })
+        if lookup != .none {
+            actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            // Only a name so far (the buttons' row stays empty, so nothing moves when they come), or
+            // for good: then directions, which need only the spot on the map.
+            func note(_ text: String) -> NSAttributedString {
+                NSAttributedString(string: text, attributes: [.font: Theme.Font.secondary, .foregroundColor: Theme.Color.textTertiary])
+            }
+            meta.attributedText = nil
+            status.attributedText = note(lookup == .pending ? "Looking it up…" : "No details for this place on Google Maps")
+            if lookup == .missing { actions.addArrangedSubview(directionsButton()) }
+            clearDetails()
+            return
+        }
+        // The buttons: each is made once and kept (by what it does), so one that's showing never
+        // blinks when the rest of the page is filled in.
+        var wanted: [(id: String, make: () -> UIButton)] = [("directions", { [unowned self] in self.directionsButton() })]
+        wanted.append(("save", { [unowned self] in
+            Self.secondaryPill("Save", symbol: "star") { [weak self] in
+                guard let self else { return }
+                let now = Favorites.shared.toggle(self.place)
+                Toast.show(now ? "Saved" : "Removed from Saved", symbol: now ? "star.fill" : "star.slash.fill", in: self.view)
+                self.render(fading: true)
+            }
+        }))
         if let phone = place.phone, let url = URL(string: "tel:\(phone.filter { $0.isNumber || $0 == "+" })") {
-            actions.addArrangedSubview(Self.secondaryPill("Call", symbol: "phone") { UIApplication.shared.open(url) })
+            wanted.append(("call:\(url)", { Self.secondaryPill("Call", symbol: "phone") { UIApplication.shared.open(url) } }))
         }
         if let site = place.website {
-            actions.addArrangedSubview(Self.secondaryPill("Website", symbol: "safari") { UIApplication.shared.open(site) })
+            wanted.append(("website:\(site)", { Self.secondaryPill("Website", symbol: "safari") { UIApplication.shared.open(site) } }))
+        }
+        var have: [String: UIView] = [:]
+        for v in actions.arrangedSubviews { have[v.accessibilityIdentifier ?? ""] = v }
+        var added: [UIView] = []
+        if actions.arrangedSubviews.map({ $0.accessibilityIdentifier ?? "" }) != wanted.map(\.id) {
+            actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for w in wanted {
+                let b = have[w.id] ?? {
+                    let b = w.make()
+                    b.accessibilityIdentifier = w.id
+                    // Each pill is as wide as its label, never stretched to share the row.
+                    b.configuration?.titleLineBreakMode = .byClipping
+                    b.titleLabel?.numberOfLines = 1
+                    b.setContentHuggingPriority(.required, for: .horizontal)
+                    b.setContentCompressionResistancePriority(.required, for: .horizontal)
+                    added.append(b)
+                    return b
+                }()
+                actions.addArrangedSubview(b)
+            }
+        }
+        if let star = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "save" }) as? UIButton {
+            let saved = Favorites.shared.contains(place)
+            if (star.configuration?.title == "Saved") != saved {
+                let change = {
+                    star.configuration?.title = saved ? "Saved" : "Save"
+                    star.configuration?.image = Theme.symbol(saved ? "star.fill" : "star", size: 15, weight: .semibold)
+                    let tint = saved ? Theme.Color.labelPalette[2] : Theme.Color.textPrimary
+                    star.configuration?.imageColorTransformer = UIConfigurationColorTransformer { _ in tint }
+                }
+                if fading, !added.contains(star) {
+                    // The star fills in place; the buttons after it slide over as the word gets longer.
+                    UIView.transition(with: star, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
+                    UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                                   options: [.allowUserInteraction]) { self.actions.superview?.layoutIfNeeded() }
+                } else {
+                    change()
+                }
+            }
+        }
+        if fading, !added.isEmpty {
+            UIView.performWithoutAnimation { actions.superview?.layoutIfNeeded() }
+            added.forEach { $0.alpha = 0 }
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { added.forEach { $0.alpha = 1 } }
         }
 
-        // Each pill is as wide as its label, never stretched to share the row.
-        for case let b as UIButton in actions.arrangedSubviews {
-            b.configuration?.titleLineBreakMode = .byClipping
-            b.titleLabel?.numberOfLines = 1
-            b.setContentHuggingPriority(.required, for: .horizontal)
-            b.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
+        fillDetails(animated: fading)
+    }
 
-        details.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    /// The details' blocks, by what each one shows. Filling the page in again keeps a block that's
+    /// still wanted exactly as it is, and makes only what's new.
+    private var blocks: [(key: String, view: UIView)] = []
+    /// Pictures of blocks on their way out.
+    private var ghosts: [UIView] = []
+    /// A block that has to move further than this fades out where it was and in where it goes,
+    /// rather than sliding past everything in between.
+    private static let slideLimit: CGFloat = 160
+
+    private func clearDetails() {
+        ghosts.forEach { $0.removeFromSuperview() }
+        ghosts = []
+        blocks.forEach { $0.view.removeFromSuperview() }
+        blocks = []
+    }
+
+    /// `animated`: more has come for the place that's showing. The blocks that stay slide to where
+    /// they now belong, and the new ones fade in once those are out of the way. (Dissolving the
+    /// whole section from one layout to the next showed both at once: the hours printed over the
+    /// summary that had come in above them.)
+    private func fillDetails(animated: Bool = false) {
+        var wanted: [(key: String, make: () -> UIView)] = []
         if let summary = place.summary {
-            let l = UILabel.make(Theme.Font.body, Theme.Color.textPrimary, lines: 0)
-            l.text = summary
-            details.addArrangedSubview(l)
+            wanted.append(("summary:" + summary, {
+                let l = UILabel.make(Theme.Font.body, Theme.Color.textPrimary, lines: 0)
+                l.text = summary
+                return l
+            }))
         }
-        if let hours = place.weekdayHours, !hours.isEmpty { details.addArrangedSubview(section("Hours", hoursView(hours))) }
-        if let address = place.address { details.addArrangedSubview(section("Address", addressView(address))) }
-        if !place.reviews.isEmpty { details.addArrangedSubview(section("Reviews", reviewsView())) }
-        details.addArrangedSubview(footer())
+        if let hours = place.weekdayHours, !hours.isEmpty {
+            wanted.append(("hours:" + hours.joined(separator: "\n"), { [unowned self] in self.section("Hours", self.hoursView(hours)) }))
+        }
+        if let address = place.address {
+            wanted.append(("address:" + address, { [unowned self] in self.section("Address", self.addressView(address)) }))
+        }
+        if !place.reviews.isEmpty {
+            wanted.append(("reviews:\(Array(place.reviews.prefix(5)).hashValue)", { [unowned self] in self.section("Reviews", self.reviewsView()) }))
+        }
+        let credit = footerText
+        wanted.append(("footer:" + credit, { [unowned self] in self.footer(credit) }))
+
+        let old = blocks
+        let moving = animated && view.window != nil && !old.isEmpty
+        if !moving {
+            ghosts.forEach { $0.removeFromSuperview() }
+            ghosts = []
+        }
+        guard old.map(\.key) != wanted.map(\.key) else {
+            if !moving { old.forEach { $0.view.layer.removeAllAnimations(); $0.view.transform = .identity; $0.view.alpha = 1 } }
+            return
+        }
+        let keep = Set(wanted.map(\.key))
+        var was: [ObjectIdentifier: CGRect] = [:]
+        var leaving: [UIView] = []
+        var have: [String: UIView] = [:]
+        for b in old {
+            have[b.key] = b.view
+            guard moving else { continue }
+            was[ObjectIdentifier(b.view)] = b.view.frame
+            if !keep.contains(b.key), let shot = b.view.snapshotView(afterScreenUpdates: false) {
+                shot.frame = b.view.frame
+                leaving.append(shot)
+            }
+        }
+        UIView.performWithoutAnimation {
+            for b in old {
+                details.removeArrangedSubview(b.view)
+                if !keep.contains(b.key) { b.view.removeFromSuperview() }
+            }
+            blocks = wanted.map { ($0.key, have[$0.key] ?? $0.make()) }
+            for b in blocks {
+                b.view.layer.removeAllAnimations()
+                b.view.transform = .identity
+                b.view.alpha = 1
+                details.addArrangedSubview(b.view)
+            }
+            if moving { view.layoutIfNeeded() }
+        }
+        guard moving else { return }
+
+        var sliding: [UIView] = [], fresh: [UIView] = []
+        // A picture that's fading out where its block used to be goes along with the block above
+        // it, so that one doesn't slide over it.
+        var drifting: [(UIView, CGFloat)] = []
+        var carried: CGFloat = 0
+        for b in blocks {
+            guard let from = was[ObjectIdentifier(b.view)] else { fresh.append(b.view); continue }
+            let dy = from.minY - b.view.frame.minY
+            guard abs(dy) > 0.5 else { carried = 0; continue }
+            if abs(dy) <= Self.slideLimit {
+                b.view.transform = CGAffineTransform(translationX: 0, y: dy)
+                sliding.append(b.view)
+                carried = -dy
+            } else {
+                if let shot = b.view.snapshotView(afterScreenUpdates: false) {
+                    shot.frame = from
+                    leaving.append(shot)
+                    drifting.append((shot, carried))
+                }
+                fresh.append(b.view)
+            }
+        }
+        for shot in leaving {
+            shot.isUserInteractionEnabled = false
+            details.addSubview(shot)
+            ghosts.append(shot)
+        }
+        UIView.animate(withDuration: 0.12, delay: 0, options: .curveEaseIn) { leaving.forEach { $0.alpha = 0 } } completion: { [weak self] _ in
+            leaving.forEach { $0.removeFromSuperview() }
+            self?.ghosts.removeAll { g in leaving.contains { $0 === g } }
+        }
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.allowUserInteraction]) {
+            sliding.forEach { $0.transform = .identity }
+            drifting.forEach { $0.0.transform = CGAffineTransform(translationX: 0, y: $0.1) }
+        }
+        fresh.forEach { $0.alpha = 0 }
+        UIView.animate(withDuration: 0.22, delay: sliding.isEmpty ? 0.04 : 0.13, options: [.curveEaseOut, .allowUserInteraction]) {
+            fresh.forEach { $0.alpha = 1 }
+        }
     }
 
     // MARK: Actions
@@ -163,7 +427,7 @@ final class PlaceViewController: UIViewController {
 
     private func directionsMenu() -> [MenuSection] {
         let item = MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
-        item.name = place.name
+        item.name = tappedName ?? place.name
         func apple(_ mode: String) { item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: mode]) }
         var google: [MenuEntry] = []
         if let url = URL(string: "comgooglemaps://"), UIApplication.shared.canOpenURL(url) {
@@ -286,10 +550,14 @@ final class PlaceViewController: UIViewController {
     }
 
     /// Google's terms ask for attribution when their data shows on another map.
-    private func footer() -> UIView {
-        let l = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary, lines: 0)
+    private var footerText: String {
         var text = PlacesAPI.isDemo ? "Sample data" : "Place data and photos from Google"
         if let author = place.photos.first?.author { text += " · Photo: \(author)" }
+        return text
+    }
+
+    private func footer(_ text: String) -> UIView {
+        let l = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary, lines: 0)
         l.text = text
         return l
     }

@@ -3,6 +3,12 @@ import MapKit
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, willFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // Read in the background while the first screen is being put together.
+        Favorites.preload()
+        return true
+    }
+
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         UISceneConfiguration(name: "Default", sessionRole: connectingSceneSession.role)
@@ -14,7 +20,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
+        #if DEBUG
+        let window: UIWindow = DebugWindow(windowScene: scene)
+        DebugHUD.shared.install(in: scene)
+        #else
         let window = UIWindow(windowScene: scene)
+        #endif
         window.tintColor = Theme.Color.accent
         window.backgroundColor = Theme.Color.background
         let map = MapViewController()
@@ -34,7 +45,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 #if DEBUG
 /// `DMAPS_SCREEN` opens a screen at launch for screenshots (see scripts/shots.sh):
 /// `map`, `home`, `home:<typed>`, `results:<query>`, `place:<query>` (first result), `saved`, `saved:<list>`,
-/// `photos:<query>`.
+/// `photos:<query>`, `focus` (the search field, keyboard up); or moves the map on its own for recordings
+/// (see scripts/record-app.sh): `tour`, `roam`, `zoom`, `pan`, `throttle`.
 enum DebugScreens {
     static func run(_ screen: String?, map: MapViewController) {
         guard let screen, screen != "map" else { return }
@@ -75,6 +87,59 @@ enum DebugScreens {
                 at(14) { map.debugOpenResult(1) }
                 at(17) { map.debugBack() }
                 at(19) { home.debugClear() }
+            case "roam":
+                // Moves the map about on its own (the simulator's screen recorder loses frames while a
+                // test drags): down two screens and back, sideways and back, twice over; out and in;
+                // then a slow steady drift, as under a finger.
+                let m = map.debugMap
+                var t = 4.0
+                func at(_ wait: Double, _ f: @escaping @MainActor () -> Void) {
+                    t += wait
+                    DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
+                }
+                @MainActor func shift(_ dx: Double, _ dy: Double) {
+                    let r = m.region
+                    debugMark("move \(dx),\(dy)")
+                    m.setCenter(CLLocationCoordinate2D(latitude: r.center.latitude - r.span.latitudeDelta * dy,
+                                                       longitude: r.center.longitude + r.span.longitudeDelta * dx), animated: true)
+                }
+                @MainActor func zoom(_ by: Double) {
+                    var r = m.region
+                    r.span.latitudeDelta *= by; r.span.longitudeDelta *= by
+                    debugMark("zoom \(by)")
+                    m.setRegion(r, animated: true)
+                }
+                for _ in 0..<2 {
+                    for (dx, dy) in [(0.0, 0.7), (0, 0.7), (0, -0.7), (0, -0.7), (0.7, 0), (-0.7, 0)] { at(2.4) { shift(dx, dy) } }
+                }
+                at(2.4) { zoom(2) }
+                at(3) { zoom(0.5) }
+                at(3) {
+                    debugMark("drift")
+                    var n = 0
+                    Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { timer in
+                        MainActor.assumeIsolated {
+                            n += 1
+                            if n > 360 { timer.invalidate(); debugMark("drift end"); return }
+                            var c = m.centerCoordinate
+                            c.latitude -= m.region.span.latitudeDelta * (70.0 / 874) / 60
+                            m.setCenter(c, animated: false)
+                        }
+                    }
+                }
+            case "zoom":
+                // Out two steps and back in two, three seconds apart, for watching which places stay.
+                let m = map.debugMap
+                for (i, by) in [2.0, 2, 0.5, 0.5, 1.4, 1 / 1.4, 1.4, 1 / 1.4].enumerated() {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4 + Double(i) * 3) {
+                        MainActor.assumeIsolated {
+                            var r = m.region
+                            r.span.latitudeDelta *= by; r.span.longitudeDelta *= by
+                            debugMark("zoom \(by)")
+                            m.setRegion(r, animated: true)
+                        }
+                    }
+                }
             case "pan":
                 // Pans back and forth on its own, to measure whether pins keep up with the map.
                 var east = true
@@ -85,6 +150,31 @@ enum DebugScreens {
                         east.toggle()
                         map.debugMap.setCenter(CLLocationCoordinate2D(latitude: r.center.latitude, longitude: r.center.longitude + d), animated: true)
                     }
+                }
+            case "throttle":
+                // How many place searches Apple allows before it throttles, and what the error says.
+                Task { @MainActor in
+                    var log = ""
+                    let t0 = Date()
+                    let words = ["restaurant", "bar", "coffee", "bakery", "park", "museum", "store", "school", "hospital", "pizza"]
+                    for i in 0..<Int(arg == "coffee" ? "70" : arg)! {
+                        let req = MKLocalSearch.Request()
+                        req.naturalLanguageQuery = words[i % words.count]
+                        var r = map.debugMap.region
+                        r.center.latitude += Double(i / words.count) * 0.004
+                        req.region = r
+                        req.resultTypes = .pointOfInterest
+                        let s = Date()
+                        do {
+                            let resp = try await MKLocalSearch(request: req).start()
+                            log += String(format: "%d ok %d results %.0fms at %.1fs\n", i, resp.mapItems.count, Date().timeIntervalSince(s) * 1000, Date().timeIntervalSince(t0))
+                        } catch {
+                            log += String(format: "%d FAILED at %.1fs: %@\n", i, Date().timeIntervalSince(t0), "\(error as NSError) \((error as NSError).userInfo)")
+                            if (error as? MKError)?.code == .loadingThrottled { break }
+                        }
+                    }
+                    let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("throttle.log")
+                    try? log.write(to: url, atomically: true, encoding: .utf8)
                 }
             case "focus":
                 // The collapsed bar, then 2s later the field takes focus: for recording the slide.

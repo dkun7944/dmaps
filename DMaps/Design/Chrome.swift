@@ -882,6 +882,18 @@ private final class MenuRow: UIControl {
     override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? Theme.Color.selection.withAlphaComponent(0.6) : .clear } }
 }
 
+extension UITableView {
+    /// The row that was tapped to leave this list lets go of its tint as the list comes back, in
+    /// step with the page sliding away (and takes it up again if a swipe back is called off).
+    func releaseSelection(alongside coordinator: UIViewControllerTransitionCoordinator?) {
+        guard let path = indexPathForSelectedRow else { return }
+        guard let coordinator else { return deselectRow(at: path, animated: false) }
+        coordinator.animate(alongsideTransition: { _ in self.deselectRow(at: path, animated: true) }) { context in
+            if context.isCancelled { self.selectRow(at: path, animated: false, scrollPosition: .none) }
+        }
+    }
+}
+
 extension UITableViewCell {
     /// See-through on the sheet's frost, tinted only while pressed. A background configuration,
     /// since iOS ignores a plain backgroundColor when the list style supplies its own.

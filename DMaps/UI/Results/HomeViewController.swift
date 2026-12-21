@@ -3,7 +3,7 @@ import UIKit
 /// The sheet's first screen, like Apple Maps: collapsed it's just the search bar at the bottom of the
 /// screen; pulled up it shows saved lists, recent searches and everyday searches. While typing, it
 /// lists matching saved places and searches.
-final class HomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
+final class HomeViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching, UITextFieldDelegate {
     weak var sheet: SheetController?
 
     /// Collapsed, the sheet itself is the search bar: the field sits on the frost with a small margin.
@@ -22,6 +22,9 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
 
     let field = SearchField()
     private let fieldBox = UIView()
+    /// Covers the bar while nothing is being typed: a tap anywhere on it starts typing at once. (Left
+    /// to itself, the text field takes a third of a second to react to the tap that gives it focus.)
+    private let opener = UIControl()
     /// While typing: a round X beside the field, in place of a Cancel button.
     private let cancel = UIButton(configuration: .plain())
     private lazy var fieldLeading = fieldBox.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.collapsedPad)
@@ -85,6 +88,10 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         field.translatesAutoresizingMaskIntoConstraints = false
         field.centered = true
         fieldBox.addSubview(field)
+        opener.isAccessibilityElement = false
+        opener.addAction(UIAction { [weak self] _ in self?.beginTyping() }, for: .touchUpInside)
+        fieldBox.addSubview(opener)
+        opener.pinEdges(to: fieldBox)
 
         var c = UIButton.Configuration.plain()
         c.image = Theme.symbol("xmark", size: 16, weight: .semibold)
@@ -101,6 +108,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
 
         table.dataSource = self
         table.delegate = self
+        table.prefetchDataSource = self
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.keyboardDismissMode = .onDrag
@@ -175,19 +183,34 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
 
     // MARK: Typing
 
-    func textFieldDidBeginEditing(_ textField: UITextField) {
+    /// The bar was tapped: the sheet goes up in this very frame, and the keyboard follows. (Bringing
+    /// the keyboard up can hold the main thread for a moment, so the sheet is sent on its way first.)
+    private func beginTyping() {
+        debugMark("bar tapped")
+        opener.isHidden = true
         sheet?.setDetent(.large)
+        setCancelShown(true)
+        CATransaction.flush()
+        field.becomeFirstResponder()
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        debugMark("field did begin")
+        opener.isHidden = true
+        if sheet?.detent != .large { sheet?.setDetent(.large) }
         setCancelShown(true)
         rebuild()
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
+        opener.isHidden = false
         // With results up, the X stays: it clears the search.
         setCancelShown(hasSearch)
         rebuild()
     }
 
     func showSearch(_ s: SearchState) {
+        debugMark({ switch s { case .loading(let q): return "loading \(q)"; case .places(let q, let l): return "results \(q) \(l.count)"; case .failed: return "failed" } }())
         let before = shownIDs
         switch s {
         case .loading(let q):
@@ -202,8 +225,17 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         if !field.isFirstResponder { setCancelShown(true) }
         // The same places as already shown: nothing to redo (no reload, so nothing flickers).
         if case .places(_, let list) = s, list.map(\.id) == before, !before.isEmpty { return }
-        rebuild()
-        table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: false)
+        // A list arriving (or one list giving way to another) fades in; it doesn't pop.
+        var fade = false
+        if case .places = s, view.window != nil { fade = true }
+        UIView.transition(with: table, duration: fade ? 0.18 : 0, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            // Only the dissolve: the rows are where they'll be from the first frame.
+            UIView.performWithoutAnimation {
+                self.rebuild()
+                self.table.setContentOffset(CGPoint(x: 0, y: -self.table.adjustedContentInset.top), animated: false)
+                self.table.layoutIfNeeded()
+            }
+        }
     }
 
     private var shownIDs: [String] {
@@ -245,7 +277,7 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         guard !q.isEmpty else {
             searchedQuery = nil
             searchState = nil
-            rebuild()
+            rebuild(fading: true)
             sheet?.mapController?.clearSearch()
             return
         }
@@ -264,9 +296,10 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
         searchState = nil
         searchedQuery = nil
         liveTask?.cancel()
+        // The rows fade away as the sheet starts down; they don't blink off before it has moved.
+        rebuild(fading: true)
         field.resignFirstResponder()
         setCancelShown(false)
-        rebuild()
         sheet?.onReturnHome?()
         sheet?.setDetent(.peek)
     }
@@ -293,6 +326,17 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     // MARK: Rows
+
+    /// The list changing while it's on screen: one dissolves into the other (or into nothing).
+    private func rebuild(fading: Bool) {
+        guard fading, isViewLoaded, view.window != nil else { return rebuild() }
+        UIView.transition(with: table, duration: 0.16, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            UIView.performWithoutAnimation {
+                self.rebuild()
+                self.table.layoutIfNeeded()
+            }
+        }
+    }
 
     private func rebuild() {
         guard isViewLoaded else { return }
@@ -380,9 +424,25 @@ final class HomeViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
+        let row = sections[indexPath.section].1[indexPath.row]
+        // A row that opens a page stays lit while the page comes over it, and lets go when the list
+        // is back (so the tap shows, and coming back shows which row it was). Any other row lets go
+        // at once.
+        if row.place == nil { tableView.deselectRow(at: indexPath, animated: true) }
         Haptics.select()
-        sections[indexPath.section].1[indexPath.row].action()
+        row.action()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        table.releaseSelection(alongside: transitionCoordinator)
+    }
+
+    /// Rows about to scroll into view: their photos are read ahead, to be there when the row is.
+    func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
+        PlaceCell.warm(indexPaths.compactMap { path in
+            sections.indices.contains(path.section) && sections[path.section].1.indices.contains(path.row) ? sections[path.section].1[path.row].place : nil
+        })
     }
 
     /// An emoji drawn into an image (with the font that also works in the simulator).

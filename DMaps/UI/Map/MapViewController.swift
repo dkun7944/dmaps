@@ -22,24 +22,27 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// The Saved toggle under the map controls: on shows only saved places, off only Apple's.
     private let savedToggle = ChromeCapsule()
     private var savedButton: UIButton?
+    /// Saved places on the map (rather than Apple's). Asked every frame while the map moves, so it's
+    /// read once and kept here; the star writes it back to defaults.
     private var savedOn: Bool {
-        get {
-            #if DEBUG
-            // DMAPS_SAVED=0/1 forces the toggle for test runs, whatever is stored.
-            if let v = ProcessInfo.processInfo.environment["DMAPS_SAVED"], savedOverride == nil { savedOverride = v == "1" }
-            if let o = savedOverride { return o }
-            #endif
-            return UserDefaults.standard.object(forKey: "mapShowsSaved") as? Bool ?? true
-        }
+        get { savedState }
         set {
+            savedState = newValue
             #if DEBUG
-            if savedOverride != nil { savedOverride = newValue; return }
+            if savedForced { return }
             #endif
             UserDefaults.standard.set(newValue, forKey: "mapShowsSaved")
         }
     }
+    private lazy var savedState: Bool = {
+        #if DEBUG
+        // DMAPS_SAVED=0/1 forces the toggle for test runs, whatever is stored (and stores nothing).
+        if let v = ProcessInfo.processInfo.environment["DMAPS_SAVED"] { savedForced = true; return v == "1" }
+        #endif
+        return UserDefaults.standard.object(forKey: "mapShowsSaved") as? Bool ?? true
+    }()
     #if DEBUG
-    private var savedOverride: Bool?
+    private var savedForced = false
     #endif
     private let location = CLLocationManager()
     private let searchAreaButton = ChromeCapsule()
@@ -89,7 +92,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let touches = TouchWatcher()
         touches.onChange = { [weak self] down in self?.placeLayer.touching(down) }
         map.addGestureRecognizer(touches)
-        placeLayer.onTap = { [weak self] mark in self?.tapped(mark) }
         applePOIs.onChange = { [weak self] in self?.refreshApplePOIs() }
         applyStyle()
 
@@ -145,6 +147,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             do {
                 let places = try await PlacesAPI.search(q, in: region)
                 guard !Task.isCancelled, let self else { return }
+                // The top rows' photos start loading before the rows are even laid out.
+                PlaceCell.warm(Array(places.prefix(4)))
                 self.results = places
                 self.reloadPins()
                 sheet.home.showSearch(.places(q, places))
@@ -176,6 +180,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         if sheet == nil, view.bounds.height > 0 { showSheet() }
+        updateObstacles()
     }
 
     /// The sheet is always there: collapsed to the search bar when nothing else is showing.
@@ -195,6 +200,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         guard (controls.alpha == 0) != hidden else { return }
         let change = { self.controls.alpha = hidden ? 0 : 1; self.savedToggle.alpha = hidden ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
         animated ? UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState], animations: change) : change()
+        updateObstacles()
     }
 
     /// A saved list (or all saved places) in the sheet, and only its pins on the map.
@@ -235,18 +241,75 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// From a pin or a row: the place opens in the sheet and its pin is selected.
     func open(_ place: Place) {
+        debugMark("open \(place.name)")
         let s = showSheet()
         if let current = s.nav.topViewController as? PlaceViewController, current.place.id == place.id { return }
+        placeLayer.select(.ours(place))
         s.openPlace(place)
-        placeLayer.select(place)
-        // Keep the pin visible above the sheet.
-        let pt = map.convert(place.coordinate, toPointTo: view)
-        if pt.y > view.bounds.height * 0.5 || pt.y < view.safeAreaInsets.top || pt.x < 0 || pt.x > view.bounds.width {
-            var c = place.coordinate
-            c.latitude -= map.region.span.latitudeDelta * 0.2
-            map.setCenter(c, animated: true)
-        }
+        keepVisible(place.coordinate)
     }
+
+    /// One of Apple's places was tapped. Its pin is selected and its page opens at once, with what
+    /// Apple gave (the name); the rest fills in when the same place is found on Google (by name, close
+    /// by). The pin stays Apple's own throughout, so it doesn't move or change.
+    private func openApple(_ a: ApplePOI) {
+        debugMark("tap apple \(a.name)")
+        Haptics.select()
+        let s = showSheet()
+        if placeLayer.selectedKey == a.key, s.nav.topViewController is PlaceViewController { return }
+        placeLayer.select(.apple(a))
+        let stub = Place(id: "apple:" + a.key, name: a.name, latitude: a.coordinate.latitude, longitude: a.coordinate.longitude,
+                         photos: [], reviews: [])
+        let find = Task { [weak self] () -> Place? in
+            let region = MKCoordinateRegion(center: a.coordinate, latitudinalMeters: 120, longitudinalMeters: 120)
+            let found = (try? await PlacesAPI.search(a.name, in: region)) ?? []
+            let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
+            func far(_ p: Place) -> Double { here.distance(from: CLLocation(latitude: p.latitude, longitude: p.longitude)) }
+            // The nearest match, if it's really here (a chain's other branch down the street isn't it).
+            guard let best = found.min(by: { far($0) < far($1) }), far(best) < 250 else { return nil }
+            self?.placeLayer.keepEmoji(a.emoji, for: best.id)
+            return best
+        }
+        s.openPlace(stub, finding: find)
+        keepVisible(a.coordinate)
+    }
+
+    /// Brings a selected place's pin (the balloon, and the name under it) clear of the sheet, the
+    /// buttons and the screen's edges. The map moves no further than that takes; a place that was
+    /// off screen altogether goes to the middle of the map that's left above the sheet.
+    private func keepVisible(_ c: CLLocationCoordinate2D) {
+        let pt = map.convert(c, toPointTo: view)
+        let top = view.safeAreaInsets.top + Theme.Space.s
+        let bottom = (sheet?.restingTop(.medium) ?? view.bounds.height * 0.48) - Theme.Space.l
+        let free = CGRect(x: Theme.Space.l, y: top, width: view.bounds.width - 2 * Theme.Space.l, height: bottom - top)
+        guard free.height > 120 else { return }
+        // What the pin takes once it's a balloon: 30pt either side of the spot, from the balloon's
+        // top down to a line of name under it.
+        let up = Sprites.balloonHead + Sprites.balloonTip + 4, down: CGFloat = 24, half: CGFloat = 30
+        var to = pt
+        if !view.bounds.insetBy(dx: -40, dy: -40).contains(pt) {
+            to = CGPoint(x: free.midX, y: free.midY + (up - down) / 2)
+        } else {
+            to.x = min(max(to.x, free.minX + half), free.maxX - half)
+            to.y = min(max(to.y, free.minY + up), free.maxY - down)
+            // The buttons run down the right edge: step out to their left, or to under them,
+            // whichever is nearer.
+            let buttons = controls.alpha > 0.01 ? controls.frame.union(savedToggle.frame).insetBy(dx: -Theme.Space.s, dy: -Theme.Space.s) : .null
+            let box = CGRect(x: to.x - half, y: to.y - up, width: 2 * half, height: up + down)
+            if box.intersects(buttons) {
+                let left = box.maxX - buttons.minX, under = buttons.maxY - box.minY
+                if under < left, to.y + under <= free.maxY - down { to.y += under } else { to.x -= left }
+            }
+        }
+        guard abs(to.x - pt.x) > 1 || abs(to.y - pt.y) > 1 else { return }
+        let middle = map.convert(map.centerCoordinate, toPointTo: view)
+        let center = map.convert(CGPoint(x: middle.x - (to.x - pt.x), y: middle.y - (to.y - pt.y)), toCoordinateFrom: view)
+        ownMove = CACurrentMediaTime()
+        map.setCenter(center, animated: true)
+    }
+    /// When the app last moved the map itself (to bring a pin into view). Coming to rest from that
+    /// isn't the user going somewhere else, and doesn't offer "Search this area".
+    private var ownMove: CFTimeInterval = 0
 
     /// The sheet went back to the list: no pin stays selected.
     func placeClosed() {
@@ -265,6 +328,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         updateSavedButton()
         reloadPins()
         refreshApplePOIs()
+        wantApplePOIs()
     }
 
     private func updateSavedButton() {
@@ -286,11 +350,54 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         #endif
     }
 
-    /// Apple's places near what's on screen; none while zoomed out.
+    /// Apple's places near what's on screen, from what's been looked up so far; none while zoomed out.
     private func refreshApplePOIs() {
         let r = map.region
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn else { return placeLayer.setApple([]) }
-        placeLayer.setApple(applePOIs.shown(in: r))
+        heldBack = zoomAhead > 1.03
+        placeLayer.setApple(applePOIs.shown(in: r, zoomingOutBy: zoomAhead))
+    }
+    /// The last look was taken on the way out, so places coming into view were held to the zoom ahead.
+    private var heldBack = false
+    /// The map is on its way somewhere: between its first frame of a move and coming to rest.
+    private var mapMoving = false
+    /// While the map zooms out: how many times further out it will be in half a second at the rate
+    /// it's going (1 when it isn't zooming out). Worked out from one frame of the map to the next.
+    private var zoomAhead = 1.0
+    private var lastFrame: (at: CFTimeInterval, span: Double) = (0, 0)
+
+    /// A zoom out that stops with the fingers still down doesn't come to rest (the map says so only
+    /// when they lift): this notices, and lets the places for where it stopped come in.
+    private func checkZoomStopped() {
+        guard !zoomCheck else { return }
+        zoomCheck = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.zoomCheck = false
+            guard self.mapMoving, self.heldBack else { return }
+            guard CACurrentMediaTime() - self.lastFrame.at > 0.2 else { return self.checkZoomStopped() }
+            self.zoomAhead = 1
+            self.refreshApplePOIs()
+        }
+    }
+    private var zoomCheck = false
+
+    /// Has Apple's places for what's on screen looked up, where they haven't been yet. With Saved on
+    /// they aren't showing, so only a little is fetched ahead, for when the star is tapped.
+    private func wantApplePOIs(moving: Bool = false) {
+        let r = map.visibleMapRect
+        guard map.bounds.width > 0, r.width > 0, map.region.span.latitudeDelta < ApplePOIStore.maxSpan else { return }
+        applePOIs.want(r, scale: Double(map.bounds.width) / r.width, eager: !savedOn, moving: moving)
+    }
+    private var lastAppleLook: CFTimeInterval = 0
+    private var lastAppleSpan = Double.infinity
+
+    /// The buttons over the map, for the layer: names keep out from under them.
+    private func updateObstacles() {
+        var list: [CGRect] = []
+        if controls.alpha > 0.01 { list += [controls.frame, savedToggle.frame] }
+        if !searchAreaButton.isHidden, searchAreaButton.alpha > 0.01 { list.append(searchAreaButton.frame) }
+        placeLayer.obstacles = list.map { view.convert($0, to: placeLayer) }
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -305,30 +412,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             Haptics.select()
             open(p)
         case .apple(let a):
-            openApplePlace(name: a.name, at: a.coordinate, emoji: a.emoji)
+            openApple(a)
         case nil:
             break
-        }
-    }
-
-    /// An Apple place was tapped: find the same place on Google (by name, within ~60m) and open it.
-    private func openApplePlace(name: String, at coordinate: CLLocationCoordinate2D, emoji: String) {
-        Haptics.select()
-        let region = MKCoordinateRegion(center: coordinate, latitudinalMeters: 120, longitudinalMeters: 120)
-        Task { [weak self] in
-            let found = (try? await PlacesAPI.search(name, in: region)) ?? []
-            guard let self else { return }
-            let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-            let best = found.min {
-                here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))
-                    < here.distance(from: CLLocation(latitude: $1.latitude, longitude: $1.longitude))
-            }
-            if let best {
-                self.placeLayer.keepEmoji(emoji, for: best.id)
-                self.open(best)
-            } else {
-                Toast.show("\(name) isn't on Google Maps", symbol: "questionmark.circle.fill", in: self.view)
-            }
         }
     }
 
@@ -354,6 +440,32 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         SyncProbe.shared.region()
         #endif
         placeLayer.regionChanged()
+        // Apple's places follow the map as it moves, not only when it comes to rest: what's already
+        // known for the new ground shows straight away. A few times a second is plenty for a pan; a
+        // zoom out is followed closely, so that places thin a few at a time as it goes.
+        mapMoving = true
+        guard !savedOn else { return }
+        let now = CACurrentMediaTime(), span = mapView.region.span.latitudeDelta
+        let dt = now - lastFrame.at
+        if dt > 0.004 {   // (the map sometimes reports one frame twice)
+            if lastFrame.span > 0, span > lastFrame.span * 1.0005 {
+                // The first frame after a pause has no rate yet: taken as a moderate one.
+                zoomAhead = dt < 0.1 ? min(8, pow(span / lastFrame.span, 0.5 / dt)) : 1.3
+                checkZoomStopped()
+            } else {
+                zoomAhead = 1
+            }
+            lastFrame = (now, span)
+        }
+        if now - lastAppleLook > 0.12 {
+            lastAppleLook = now
+            lastAppleSpan = span
+            refreshApplePOIs()
+            wantApplePOIs(moving: true)
+        } else if span > lastAppleSpan * 1.02 {
+            lastAppleSpan = span
+            refreshApplePOIs()
+        }
     }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
@@ -361,11 +473,15 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     }
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+        mapMoving = false
+        zoomAhead = 1
         placeLayer.frameSync.settled()
         placeLayer.redraw()
-        applePOIs.load(map.region)
         refreshApplePOIs()
-        guard query != nil, let searched = searchedRegion else { return }
+        wantApplePOIs()
+        let own = CACurrentMediaTime() - ownMove < 1.5
+        ownMove = 0
+        guard query != nil, !own, let searched = searchedRegion else { return }
         // Moved or zoomed noticeably since the search: offer to search here instead.
         let r = map.region
         let moved = abs(r.center.latitude - searched.center.latitude) > searched.span.latitudeDelta * 0.3
@@ -403,13 +519,17 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private func showSearchAreaButton() {
         guard searchAreaButton.isHidden else { return }
         searchAreaButton.isHidden = false
+        // With the sheet up over the map's buttons it waits, unseen and out of the way of touches (it
+        // would sit on the sheet's own top bar): it comes in with them when the sheet comes down.
+        guard controls.alpha > 0 else { return }
         searchAreaButton.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
         Chrome.ease { self.searchAreaButton.alpha = 1; self.searchAreaButton.transform = .identity }
+        updateObstacles()
     }
 
     private func hideSearchAreaButton() {
         guard !searchAreaButton.isHidden else { return }
-        Chrome.ease({ self.searchAreaButton.alpha = 0 }) { self.searchAreaButton.isHidden = true }
+        Chrome.ease({ self.searchAreaButton.alpha = 0 }) { self.searchAreaButton.isHidden = true; self.updateObstacles() }
     }
 
     // MARK: Map style & location

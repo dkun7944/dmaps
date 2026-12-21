@@ -1,7 +1,7 @@
 import UIKit
 
 /// The list in the sheet: search results or saved places, styled like DMail's mailbox rows.
-final class ResultsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+final class ResultsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching {
     enum State {
         case loading(String)
         case places(title: String, [Place])
@@ -22,6 +22,7 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
         view.backgroundColor = .clear
         table.dataSource = self
         table.delegate = self
+        table.prefetchDataSource = self
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.accessibilityIdentifier = SheetController.scrollID
@@ -52,6 +53,11 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
             }
         }
         render()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        table.releaseSelection(alongside: transitionCoordinator)
     }
 
     func show(_ s: State) {
@@ -97,8 +103,13 @@ final class ResultsViewController: UIViewController, UITableViewDataSource, UITa
         return cell
     }
 
+    /// Rows about to scroll into view: their photos are read ahead, to be there when the row is.
+    func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
+        PlaceCell.warm(indexPaths.compactMap { places.indices.contains($0.row) ? places[$0.row] : nil })
+    }
+
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
+        // The row stays lit while its page comes over it, and lets go when the list is back.
         sheet?.mapController?.open(places[indexPath.row])
     }
 
@@ -125,7 +136,7 @@ extension String {
 /// Name on top (body), then rating · price · category, then open status · walking time; under that,
 /// a strip of the place's photos that scrolls sideways. Used for search results, saved lists and the
 /// saved places that match while typing.
-final class PlaceCell: UITableViewCell {
+final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
     static let id = "PlaceCell"
     private let name = UILabel.make(Theme.Font.body, Theme.Color.textPrimary)
     private let meta = UILabel.make(Theme.Font.secondary, Theme.Color.textSecondary)
@@ -138,6 +149,14 @@ final class PlaceCell: UITableViewCell {
 
     static let photoSize = CGSize(width: 116, height: 88)
     static let maxPhotos = 6
+    /// How many of a row's photos are fetched with the row: the ones in view and the next. The rest
+    /// are fetched when the strip is scrolled to them (each photo fetched is one Google charges for).
+    static let firstPhotos = 4
+
+    /// Gets the photos rows will show first into memory ahead of the rows themselves.
+    static func warm(_ places: [Place]) {
+        PhotoCache.shared.warm(places.flatMap { $0.photos.prefix(firstPhotos) }, width: photoSize.width)
+    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -152,6 +171,9 @@ final class PlaceCell: UITableViewCell {
         strip.showsHorizontalScrollIndicator = false
         strip.alwaysBounceHorizontal = true
         strip.clipsToBounds = false
+        strip.delegate = self
+        // A tap on the photos is a tap on the row (the strip would otherwise swallow it).
+        strip.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(stripTapped)))
         photos.axis = .horizontal
         photos.spacing = Theme.Space.xs
         photos.translatesAutoresizingMaskIntoConstraints = false
@@ -186,9 +208,34 @@ final class PlaceCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func stripTapped() {
+        var v: UIView? = superview
+        while let cur = v, !(cur is UITableView) { v = cur.superview }
+        guard let table = v as? UITableView, let path = table.indexPath(for: self) else { return }
+        table.selectRow(at: path, animated: false, scrollPosition: .none)
+        table.delegate?.tableView?(table, didSelectRowAt: path)
+    }
+
     /// The place this row shows: configuring it again with the same place leaves the photos as they are.
     private var shownID: String?
     private var tiles: [UIImageView] = []
+    private var list: [Place.Photo] = []
+    /// Tiles before this one have been asked for.
+    private var asked = 0
+
+    /// Asks for the photos up to the one after the last in view.
+    private func loadPhotos() {
+        let width = strip.bounds.width > 0 ? strip.bounds.width : 360
+        let step = Self.photoSize.width + photos.spacing
+        let upTo = min(list.count, max(Self.firstPhotos, Int(((strip.contentOffset.x + width) / step).rounded(.up)) + 1))
+        while asked < upTo {
+            // In memory: shown in this frame. Otherwise it fades in when it arrives, never pops.
+            if let t = tiles[asked].showPhoto(list[asked], width: Self.photoSize.width) { photoTasks.append(t) }
+            asked += 1
+        }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { loadPhotos() }
 
     func configure(_ p: Place, walk: String?, last: Bool) {
         name.text = p.name
@@ -202,6 +249,8 @@ final class PlaceCell: UITableViewCell {
         shownID = p.id
         photoTasks.forEach { $0.cancel() }
         photoTasks = []
+        self.list = list
+        asked = 0
         strip.contentOffset = .zero
         // Tiles are kept and reused (made once per row, hidden when unneeded), not rebuilt per place.
         while tiles.count < list.count {
@@ -218,11 +267,11 @@ final class PlaceCell: UITableViewCell {
         }
         for (i, v) in tiles.enumerated() {
             v.isHidden = i >= list.count
-            guard i < list.count else { v.image = nil; continue }
-            let photo = list[i]
-            // In memory: shown in this frame. Otherwise it fades in when it arrives, never pops.
-            if let t = v.showPhoto(photo, width: Self.photoSize.width) { photoTasks.append(t) }
+            // Ones further along the strip show at once if they're in memory, and are otherwise left
+            // until the strip is scrolled to them.
+            v.image = i < list.count ? PhotoCache.shared.cached(list[i], width: Self.photoSize.width) : nil
         }
+        loadPhotos()
     }
 
     /// "★ 4.6 (1.2k) · $$ · Coffee shop", with the star in amber.

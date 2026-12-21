@@ -49,11 +49,24 @@ struct Place: Codable, Hashable, Identifiable {
     }
 
     struct Photo: Codable, Hashable {
-        /// Google's resource name, `places/…/photos/…`. Demo photos use a `demo:` name.
+        /// Google's resource name, `places/…/photos/…`: what the picture is fetched with. It's a new
+        /// one in every response, even for the same picture. Demo photos use a `demo:` name.
         var name: String
         var width: Int
         var height: Int
         var author: String?
+        /// Google's own id for the picture, which is the same every time (it's inside the links that
+        /// come with each photo). What the picture is cached under. Nil for ones saved before this
+        /// was kept.
+        var id: String? = nil
+
+        /// The id out of a photo's "report this" or "see on Google Maps" link: the run of id
+        /// characters after `marker`.
+        static func id(in link: String?, after marker: String) -> String? {
+            guard let link, let r = link.range(of: marker) else { return nil }
+            let id = link[r.upperBound...].prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+            return id.count >= 8 ? String(id) : nil
+        }
     }
 
     struct Review: Codable, Hashable {
@@ -168,7 +181,8 @@ extension Place {
         photos = (j["photos"] as? [[String: Any]] ?? []).compactMap { p in
             guard let n = p["name"] as? String else { return nil }
             let author = ((p["authorAttributions"] as? [[String: Any]])?.first?["displayName"]) as? String
-            return Photo(name: n, width: p["widthPx"] as? Int ?? 0, height: p["heightPx"] as? Int ?? 0, author: author)
+            let id = Photo.id(in: p["flagContentUri"] as? String, after: "!2s") ?? Photo.id(in: p["googleMapsUri"] as? String, after: "!1s")
+            return Photo(name: n, width: p["widthPx"] as? Int ?? 0, height: p["heightPx"] as? Int ?? 0, author: author, id: id)
         }
         reviews = (j["reviews"] as? [[String: Any]] ?? []).compactMap { r in
             guard let text = (r["text"] as? [String: Any])?["text"] as? String, !text.isEmpty else { return nil }

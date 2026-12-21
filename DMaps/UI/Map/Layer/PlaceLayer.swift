@@ -5,8 +5,9 @@ import UIKit
 /// Draws every place on the map, ours and Apple's, in one Metal view laid over MKMapView (whose own
 /// places are switched off). Each frame it projects the places to the screen, then lays them out in
 /// priority order so nothing overlaps: a place that would cover one already placed is hidden, and a
-/// name tries the right, the left, then below its place before it's dropped. Places fade in and out
-/// as they're placed or hidden, and the selected one grows into a balloon.
+/// name tries the right, the left, then below its place before it's dropped. Everything that changes
+/// is animated: places fade in and out, a name that changes sides fades across, and the selected
+/// place springs up into a balloon and back.
 ///
 /// The map can't rotate or tilt (see MapViewController), so projection is a straight scale of the
 /// map's visible rectangle.
@@ -15,46 +16,84 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     enum Mark: Equatable {
         case ours(Place)
         case apple(ApplePOI)
+
+        var key: String {
+            switch self {
+            case .ours(let p): return "g:" + p.id
+            case .apple(let a): return a.key
+            }
+        }
+        var name: String {
+            switch self {
+            case .ours(let p): return p.name
+            case .apple(let a): return a.name
+            }
+        }
+        var coordinate: CLLocationCoordinate2D {
+            switch self {
+            case .ours(let p): return p.coordinate
+            case .apple(let a): return a.coordinate
+            }
+        }
     }
 
-    struct Item {
+    /// One place to draw, with everything that takes working out done once, not every frame.
+    private struct Item {
         let key: String
         let mark: Mark
-        let coordinate: CLLocationCoordinate2D
+        let point: MKMapPoint
         let priority: Int
         let name: String
+        let emoji: String
+        let ours: Bool
+        let closed: Bool
+        let labelSize: CGSize
         /// No longer on the map (data changed): drawn only to fade out where it was.
         var leaving = false
     }
+
+    /// How one place looks right now, between what it was and what it's becoming.
+    private final class Look {
+        var alpha: Float = 0            // the pin
+        var mini: Float = 0             // 0 full size … 1 shrunk to a dot (ours, crowded out)
+        var pop: Float = 0              // 0 resting pin … 1 balloon; springs, so it can pass 1
+        var popSpeed: Float = 0
+        var shown = false               // had room as a full pin last frame
+        var name: Float = 0             // the name, where it sits now
+        var side: NSTextAlignment?      // which side of the pin that is (nil: no name)
+        var offset = CGPoint.zero       // from the place's point to the name's top-left corner
+        var color = UIColor.white
+        var colorKey = "stock"
+        /// The name fading out where it sat before it changed sides.
+        var old: (offset: CGPoint, side: NSTextAlignment, color: UIColor, colorKey: String, alpha: Float)?
+    }
+
     /// Hysteresis between frames, so adjacent zoom levels don't flip places in and out: what showed last
     /// frame keeps a little slack to stay; something new needs clear room to appear. Names keep their side.
-    private var shownIcons: Set<String> = []
-    private var shownLabels: [String: NSTextAlignment] = [:]
     private static let stay: CGFloat = 3     // shown: may overlap neighbours by this much before it gives way
     private static let enter: CGFloat = 3    // new: needs this much clear space beyond the usual
-    /// Where each place's name last sat, relative to its point, so a leaving place's name fades in place.
-    private var lastLabel: [String: (offset: CGPoint, align: NSTextAlignment, color: UIColor, colorKey: String)] = [:]
 
     weak var map: MKMapView?
     /// Tells when the map draws a frame and which camera that frame shows (see MapFrameSync).
     let frameSync: MapFrameSync
-    /// Called when a place is tapped (nil: empty map).
-    var onTap: ((Mark?) -> Void)?
+    /// Buttons and other things floating over the map (in this view's coordinates): names keep clear.
+    var obstacles: [CGRect] = [] { didSet { if obstacles != oldValue { redraw() } } }
 
     /// Our places (search results or saved).
     private var ours: [Place] = []
     private var oursAreResults = false
     private var apple: [ApplePOI] = []
-    /// A selected place that isn't among `ours` (opened from Apple's places or a list row).
-    private var extra: Place?
-    private(set) var selectedKey: String?
+    private var selected: Mark?
+    var selectedKey: String? { selected?.key }
     private var items: [Item] = []
     private var itemsDirty = true
+    /// The scale (screen points per map point) the last frame was drawn at: a different one now means zooming.
+    private var lastScale = 0.0
+    private var looks: [String: Look] = [:]
 
     // Per-frame state
-    private var alphas: [String: Float] = [:]          // fading, for marks and ("L" + key) names
-    private var selectStart: CFTimeInterval = 0
     private var lastFrame: CFTimeInterval = 0
+    private var wasAnimating = false
     private var placed: [(key: String, mark: Mark, hit: CGRect)] = []
 
     private var queue: MTLCommandQueue?
@@ -73,12 +112,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         colorPixelFormat = .bgra8Unorm
         framebufferOnly = true
         isUserInteractionEnabled = false
-        // Glued to the map, frame for frame (see MapFrameSync for the two facts this rests on).
+        // Glued to the map, frame for frame (see MapFrameSync for the facts this rests on).
         // The view never draws on a clock of its own. It is only ever marked as needing display: Core
         // Animation then calls `draw` once, while committing the main thread's transaction, which is
         // after the map has drawn its frame in the same pass; and the frame is presented with that
         // transaction, like the map's. So the two reach the screen together. Each frame is drawn with
-        // the camera the map's frame shows, which on a device is not the one MKMapView reports.
+        // the camera the map's frame shows, which is not always the one MKMapView reports.
         // (Drawing straight from MapKit's region callback or from a display link put a second frame
         // into some transactions, and Core Animation then dropped frames.)
         enableSetNeedsDisplay = true
@@ -133,34 +172,33 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     }
 
     func setApple(_ pois: [ApplePOI]) {
+        // The same places as before (a pan that brought nothing new): nothing to redo.
+        guard pois.count != apple.count || !zip(pois, apple).allSatisfy({ $0.key == $1.key && $0.prominence == $1.prominence }) else { return }
         apple = pois
         itemsDirty = true
         redraw()
     }
 
-    /// Selects one of our places (or `nil` for none). A place not on the map yet is added for as long
-    /// as it's selected.
-    func select(_ place: Place?) {
-        let key = place.map { "g:" + $0.id }
-        guard key != selectedKey else { return }
-        selectedKey = key
-        extra = place.flatMap { p in ours.contains { $0.id == p.id } ? nil : p }
-        selectStart = CACurrentMediaTime()
+    /// Selects a place, ours or Apple's (or `nil` for none): it springs up into a balloon. A place not
+    /// on the map is added for as long as it's selected.
+    func select(_ mark: Mark?) {
+        guard mark?.key != selected?.key else { return }
+        selected = mark
         itemsDirty = true
         redraw()
     }
 
     var shownPlaces: [Place] { ours }
 
-    /// Emoji a place was already shown with as one of Apple's places, by Google place id: opening it
-    /// (found again on Google) keeps the same emoji instead of switching to Google's category.
+    /// Emoji a place was already shown with as one of Apple's places, by Google place id: shown later
+    /// as one of ours, it keeps the same emoji instead of switching to Google's category.
     private var emojiOverride: [String: String] = [:]
     func keepEmoji(_ emoji: String, for placeID: String) {
+        guard emojiOverride[placeID] != emoji else { return }
         emojiOverride[placeID] = emoji
         itemsDirty = true
         redraw()
     }
-    private func emoji(for p: Place) -> String { emojiOverride[p.id] ?? p.emoji }
 
     /// Asks for a new frame. It's drawn once, at the end of this pass of the run loop (see `init`).
     func redraw() { setNeedsDisplay() }
@@ -211,35 +249,65 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     private func rebuildItems() {
         var list: [Item] = []
         let base = oursAreResults ? 5000 : 4000
-        for p in ours + (extra.map { [$0] } ?? []) {
+        let chosen = selected?.key
+        func add(_ p: Place) {
             let key = "g:" + p.id
             let rating = Int((p.rating ?? 3.5) * 100)
-            list.append(Item(key: key, mark: .ours(p), coordinate: p.coordinate,
-                             priority: key == selectedKey ? 100_000 : base + rating, name: p.name))
+            list.append(Item(key: key, mark: .ours(p), point: MKMapPoint(p.coordinate), priority: key == chosen ? 100_000 : base + rating,
+                             name: p.name, emoji: emojiOverride[p.id] ?? emojis.of(p), ours: true, closed: p.closedForGood == true,
+                             labelSize: Sprites.labelLayout(p.name)))
         }
+        ours.forEach(add)
+        if case .ours(let p)? = selected, !ours.contains(where: { $0.id == p.id }) { add(p) }
         // Apple's places, minus any that are already ours: the same name, within ~60m. (Distance alone
         // dropped nearly all of Apple's places wherever ours are dense.)
-        let ourSpots = list.map { (point: MKMapPoint($0.coordinate), name: Self.nameKey($0.name)) }
+        let ourSpots = list.map { (point: $0.point, name: names.of($0.name)) }
         let near = 60 * MKMapPointsPerMeterAtLatitude(map?.region.center.latitude ?? 40.7)
-        for a in apple {
-            let p = MKMapPoint(a.coordinate), n = Self.nameKey(a.name)
-            let dup = ourSpots.contains { o in
-                abs(o.point.x - p.x) < near && abs(o.point.y - p.y) < near
-                    && (o.name == n || o.name.hasPrefix(n) || n.hasPrefix(o.name))
+        var appleList = apple
+        if case .apple(let a)? = selected, !apple.contains(where: { $0.key == a.key }) { appleList.append(a) }
+        for a in appleList {
+            let picked = a.key == chosen
+            if !picked, !ourSpots.isEmpty {
+                let p = a.mapPoint, n = names.of(a.name)
+                let dup = ourSpots.contains { o in
+                    abs(o.point.x - p.x) < near && abs(o.point.y - p.y) < near
+                        && (o.name == n || o.name.hasPrefix(n) || n.hasPrefix(o.name))
+                }
+                if dup { continue }
             }
-            if dup { continue }
-            list.append(Item(key: a.key, mark: .apple(a), coordinate: a.coordinate, priority: 2000 + a.style.rank * 300 + Int(a.prominence * 400), name: a.name))
+            list.append(Item(key: a.key, mark: .apple(a), point: a.mapPoint, priority: picked ? 100_000 : 2000 + a.rank * 300 + Int(a.prominence * 400),
+                             name: a.name, emoji: a.emoji, ours: false, closed: false, labelSize: Sprites.labelLayout(a.name)))
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.
         var next = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }
         // Places dropped from the data (Saved toggled, search cleared…) fade out rather than vanish.
         let keep = Set(next.map(\.key))
-        for var old in items where !keep.contains(old.key) && (alphas[old.key] ?? 0) > 0.01 {
+        for var old in items where !keep.contains(old.key) {
+            guard let look = looks[old.key], look.alpha > 0.01 else { looks[old.key] = nil; continue }
             old.leaving = true
             next.append(old)
         }
         items = next
         itemsDirty = false
+    }
+
+    /// Emoji and matching names take string work, and the same places come round on every rebuild.
+    private var emojis = Memo<String, Place> { $0.id } make: { $0.emoji }
+    private var names = Memo<String, String> { $0 } make: { PlaceLayer.nameKey($0) }
+
+    private struct Memo<Key: Hashable, Input> {
+        private var known: [Key: String] = [:]
+        private let key: (Input) -> Key
+        private let make: (Input) -> String
+        init(_ key: @escaping (Input) -> Key, make: @escaping (Input) -> String) { self.key = key; self.make = make }
+        mutating func of(_ input: Input) -> String {
+            let k = key(input)
+            if let v = known[k] { return v }
+            if known.count > 4000 { known.removeAll() }
+            let v = make(input)
+            known[k] = v
+            return v
+        }
     }
 
     // MARK: Taps
@@ -248,6 +316,35 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     func mark(at point: CGPoint) -> Mark? {
         placed.first { $0.hit.contains(point) }?.mark
     }
+
+    // MARK: Accessibility
+
+    /// Every place drawn is a button for VoiceOver (and for UI tests): activating one taps the map there.
+    override var isAccessibilityElement: Bool { get { false } set {} }
+    override var accessibilityElements: [Any]? {
+        get {
+            // The same objects for as long as nothing moved: whoever asked holds on to them.
+            var h = Hasher()
+            for p in placed { h.combine(p.key); h.combine(Int(p.hit.minX)); h.combine(Int(p.hit.minY)); h.combine(Int(p.hit.width)) }
+            h.combine(selectedKey)
+            let now = h.finalize()
+            if now != axFor {
+                axFor = now
+                axElements = placed.map { p in
+                    let e = UIAccessibilityElement(accessibilityContainer: self)
+                    e.accessibilityLabel = p.mark.name
+                    e.accessibilityIdentifier = "pin"
+                    e.accessibilityTraits = p.key == selectedKey ? [.button, .selected] : .button
+                    e.accessibilityFrameInContainerSpace = p.hit
+                    return e
+                }
+            }
+            return axElements
+        }
+        set {}
+    }
+    private var axElements: [UIAccessibilityElement] = []
+    private var axFor = 0
 
     // MARK: Drawing
 
@@ -260,44 +357,34 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         drawnCamera = camera
         if itemsDirty { rebuildItems() }
         let now = CACurrentMediaTime()
-        let dt = Float(min(max(now - lastFrame, 1.0 / 120), 0.05))
+        // Time since the last frame, for fades and springs. The first frame after a rest counts as one
+        // tick (the rest isn't animation time), and a stall is capped so nothing jumps.
+        let dt = wasAnimating ? Float(min(max(now - lastFrame, 1.0 / 120), 0.05)) : 1.0 / 60
         lastFrame = now
         let dark = traitCollection.userInterfaceStyle == .dark
         let bounds = self.bounds
         // Points to drawable pixels, from the drawable itself (MTKView's own scale factor can disagree).
         let scale = Float(drawableSize.width / max(bounds.width, 1))
-        // Fully faded leaving places are dropped on the next rebuild.
-        if items.contains(where: { $0.leaving && (alphas[$0.key] ?? 0) <= 0.01 }) { itemsDirty = true }
 
-        // Projection from MapKit itself: where it puts two far-apart screen points on the map gives the
-        // exact scale and offset (the map is flat and north-up, so that's linear; visibleMapRect alone
-        // can be slightly off from what's drawn).
+        // The map is flat and north-up, so the camera is a scale and an offset.
         let origin = convert(CGPoint.zero, to: map)
         let sx = CGFloat(camera.sx), sy = CGFloat(camera.sy)
         let a = MKMapPoint(x: camera.x + Double(origin.x) / camera.sx, y: camera.y + Double(origin.y) / camera.sy)
-        func project(_ c: CLLocationCoordinate2D) -> CGPoint {
-            let p = MKMapPoint(c)
-            return CGPoint(x: (p.x - a.x) * sx, y: (p.y - a.y) * sy)
-        }
+        func project(_ p: MKMapPoint) -> CGPoint { CGPoint(x: (p.x - a.x) * sx, y: (p.y - a.y) * sy) }
         #if DEBUG
         SyncProbe.shared.ourFrame(drawable, x: a.x, y: a.y, scale: Double(sx), depth: frameSync.depth)
         #endif
 
         atlas.beginFrame()
-        var grid = CollisionGrid(cell: 48)
         var sprites: [SpriteInstance] = []
         var newPlaced: [(key: String, mark: Mark, hit: CGRect)] = []
         var animating = false
-        let selectT = Float(min(1, (now - selectStart) / 0.28))
-        if selectT < 1 { animating = true }
-        let pop = 1 - pow(1 - selectT, 3)   // ease out
 
-        func fade(_ key: String, to target: Float) -> Float {
-            var a = alphas[key] ?? 0
-            a += (target - a) * min(1, dt * 14)
-            if abs(target - a) < 0.02 { a = target } else { animating = true }
-            alphas[key] = a
-            return a
+        /// Moves a value toward its target, quickly at first; true while it's still moving.
+        func ease(_ value: inout Float, to target: Float, rate: Float = 14) {
+            guard value != target else { return }
+            value += (target - value) * min(1, dt * rate)
+            if abs(target - value) < 0.02 { value = target } else { animating = true }
         }
         func emit(_ e: SpriteAtlas.Entry, at origin: CGPoint, scale s: CGFloat = 1, alpha: Float) {
             guard alpha > 0.01 else { return }
@@ -309,131 +396,289 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             sprites.append(SpriteInstance(rect: SIMD4(px, py, Float(w) * scale, Float(h) * scale),
                                           uv: e.uv, alpha: alpha * Self.probeAlpha))
         }
+        /// A name's sprite, drawn at an offset from its place.
+        func name(_ item: Item, side: NSTextAlignment, color: UIColor, colorKey: String) -> SpriteAtlas.Entry? {
+            Sprites.label(atlas, text: item.name, color: color, colorKey: colorKey, dark: dark, align: side)
+        }
 
         let margin: CGFloat = 80
         let visible = bounds.insetBy(dx: -margin, dy: -margin)
-
-        // Every place of ours shows at least as a mini dot, so reserve those spots up front: no name,
-        // and none of Apple's places, may land on one, even one whose pin is laid out later.
-        var dots = CollisionGrid(cell: 48)
-        for item in items where item.key != selectedKey {
-            guard case .ours = item.mark else { continue }
-            let pt = project(item.coordinate)
-            guard visible.contains(pt) else { continue }
-            dots.insert(dotBox(pt))
-        }
+        let chosen = selected?.key
+        let chip = Sprites.chipSize
         func dotBox(_ pt: CGPoint) -> CGRect {
-            let m = Sprites.chipSize * Self.miniScale + 2
+            let m = chip * Self.miniScale + 2
             return CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)
         }
 
-        var nextIcons: Set<String> = [], nextLabels: [String: NSTextAlignment] = [:]
-        defer { shownIcons = nextIcons; shownLabels = nextLabels }
-        // Places already on screen claim their room first (in their usual order), then newcomers fill
-        // what's left: something coming into view while panning can never push out one already shown.
-        // Zooming out still thins them, since shown places still give way to each other.
-        let ordered = items.filter { $0.key == selectedKey || shownIcons.contains($0.key) }
-            + items.filter { $0.key != selectedKey && !shownIcons.contains($0.key) }
-        for item in ordered {
-            let pt = project(item.coordinate)
-            guard visible.contains(pt) else { alphas[item.key] = nil; alphas["L" + item.key] = nil; continue }
-            let selected = item.key == selectedKey
+        // Every place of ours shows at least as a mini dot, so reserve those spots up front: no name,
+        // and none of Apple's places, may land on one, even one whose pin is laid out later. (Not for
+        // places on their way out: their spots are free.)
+        var dots = CollisionGrid(cell: 48)
+        var points: [CGPoint] = []
+        points.reserveCapacity(items.count)
+        var leavingDone = false
+        for item in items {
+            let pt = project(item.point)
+            points.append(pt)
+            if item.ours, !item.leaving, item.key != chosen, visible.contains(pt) { dots.insert(dotBox(pt)) }
+        }
 
-            // The mark itself, and the box it claims.
-            let iconBox: CGRect
-            let sprite: SpriteAtlas.Entry?
-            // One subtle stock color for every name: muted light gray on the dark map, muted dark gray on the light one.
-            var labelColor = dark ? UIColor(red: 0.80, green: 0.82, blue: 0.86, alpha: 1) : UIColor(red: 0.29, green: 0.30, blue: 0.33, alpha: 1)
-            var labelKey = "stock"
-            switch item.mark {
-            case .ours(let p):
-                if selected {
-                    sprite = Sprites.balloon(atlas, emoji: emoji(for: p), dark: dark)
-                    let h = Sprites.balloonHead
-                    iconBox = CGRect(x: pt.x - h / 2, y: pt.y - h - Sprites.balloonTip, width: h, height: h + Sprites.balloonTip)
-                } else {
-                    sprite = Sprites.chip(atlas, emoji: emoji(for: p), dark: dark, closed: p.closedForGood == true)
-                    let d = Sprites.chipSize
-                    iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
-                }
-                if p.closedForGood == true { labelColor = Theme.Color.textTertiary.resolvedColor(with: traitCollection); labelKey = "tertiary" }
-            case .apple(let a):
-                // Same emoji pin as ours.
-                sprite = Sprites.chip(atlas, emoji: a.emoji, dark: dark, closed: false)
-                let d = Sprites.chipSize
-                iconBox = CGRect(x: pt.x - d / 2, y: pt.y - d / 2, width: d, height: d)
+        // Places already on screen come first (in their usual order), then newcomers: something coming
+        // into view while panning can never push out one already shown.
+        var order: [Int] = []
+        order.reserveCapacity(items.count)
+        var late: [Int] = []
+        for (i, item) in items.enumerated() {
+            guard visible.contains(points[i]) || item.key == chosen else {
+                looks[item.key] = nil   // off screen: it fades in afresh when it comes back
+                continue
             }
-            guard let sprite else { continue }
+            if item.key == chosen || looks[item.key]?.shown == true { order.append(i) } else { late.append(i) }
+        }
+        let staying = order.count
+        order += late
 
+        // What each place draws with, and the room it would take. If one of its sprites can't be made
+        // yet this frame (see SpriteAtlas), the place waits a frame: it takes no room, and nothing
+        // about it moves on meanwhile.
+        struct Plan {
+            var look: Look?
+            var chip: SpriteAtlas.Entry?
+            var balloon: SpriteAtlas.Entry?
+            var iconBox = CGRect.zero
+            var nameSize = CGSize.zero
+            var fits = false
+            var name: (box: CGRect, side: NSTextAlignment)?
+        }
+        var plans = [Plan](repeating: Plan(), count: items.count)
+        let head = Sprites.balloonHead, tip = Sprites.balloonTip, halo = Sprites.halo
+        for i in order {
+            let item = items[i], pt = points[i]
+            let look: Look
+            if let l = looks[item.key] { look = l } else { look = Look(); looks[item.key] = look }
+            plans[i].look = look
+            if item.leaving { continue }
+            let picked = item.key == chosen
+            guard let chipSprite = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed) else { continue }
+            let balloon = picked || look.pop > 0.001 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark) : nil
+            if picked, balloon == nil { continue }
+            plans[i].chip = chipSprite
+            plans[i].balloon = balloon
+            // The box it claims: the balloon when selected, the round pin otherwise.
+            plans[i].iconBox = picked ? CGRect(x: pt.x - head / 2, y: pt.y - head - tip, width: head, height: head + tip)
+                                      : CGRect(x: pt.x - chip / 2, y: pt.y - chip / 2, width: chip, height: chip)
+            plans[i].nameSize = CGSize(width: item.labelSize.width + halo * 2 + 1, height: item.labelSize.height + halo * 2)
+        }
+
+        // Room is handed out in turns, so that moving the map never takes away a pin, or a name, that
+        // has its place:
+        //   1. pins already showing, highest first, each with its name where the name already is;
+        //   2. those of their names that need a new spot;
+        //   3. pins coming in, and their names, wherever nothing is.
+        // While the map isn't zooming, places keep their distance from each other, so the only thing
+        // that can newly land on a showing pin is a name (one sliding in from the screen's edge, or
+        // changing sides): then the name is what gives way. Zooming out brings places together, and
+        // there the lesser pin goes, as it always has.
+        let zooming = abs(Double(sx) / max(lastScale, 1e-12) - 1) > 0.002
+        // A quick zoom out (a two-finger tap, the map fitting a search) is over in a few frames, and
+        // crowds everything together on the way: a name that isn't showing yet waits for it to end,
+        // rather than coming up half way through and giving way again as it finishes.
+        let zoomingOutFast = Double(sx) < lastScale * 0.992
+        var pins = CollisionGrid(cell: 48), names = CollisionGrid(cell: 48), held = CollisionGrid(cell: 48)
+        if !zooming {
+            for i in order[..<staying] where plans[i].chip != nil && items[i].key != chosen { held.insert(plans[i].iconBox) }
+        }
+        func placePin(_ i: Int, new: Bool) -> Bool {
+            let box = plans[i].iconBox
+            // Showing: may overlap its neighbours a little before it gives way. New: needs clear space.
+            let slack = new ? -Self.enter : Self.stay
+            let room = box.insetBy(dx: slack, dy: slack)
+            guard pins.isFree(room), !(new || zooming) || names.isFree(room),
+                  dots.isFree(box.insetBy(dx: max(slack, 0), dy: max(slack, 0)), except: items[i].ours ? dotBox(points[i]) : nil) else {
+                // Ours never disappear: with no room it's a mini dot, and that much room it does take.
+                if items[i].ours {
+                    let m = chip * Self.miniScale
+                    pins.insert(CGRect(x: points[i].x - m / 2, y: points[i].y - m / 2, width: m, height: m))
+                }
+                return false
+            }
+            pins.insert(box)
+            return true
+        }
+        /// Finds room for a place's name: right of the pin, else left, else below. `staying`: only
+        /// where it is now, which it may hold a little closer to its neighbours than a name arriving.
+        /// Text reads toward its place: left-aligned on the right, right-aligned on the left, centered below.
+        func placeName(_ i: Int, staying: Bool) {
+            if !staying, zoomingOutFast { return }
+            let pt = points[i], iconBox = plans[i].iconBox, size = plans[i].nameSize
+            let wasOn = plans[i].look?.side
+            let spots: [(CGPoint, NSTextAlignment)] = [
+                (CGPoint(x: iconBox.maxX + 1, y: pt.y - size.height / 2), .left),
+                (CGPoint(x: iconBox.minX - 1 - size.width, y: pt.y - size.height / 2), .right),
+                (CGPoint(x: pt.x - size.width / 2, y: iconBox.maxY), .center)]
+            for (corner, side) in spots where (side == wasOn) == staying {
+                let box = CGRect(origin: corner, size: size)
+                // A name starts out wholly on screen (one already showing may slide off the edge with
+                // its place), and none sits under the buttons.
+                if !staying, box.minX < 2 || box.maxX > bounds.width - 2 { continue }
+                if obstacles.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(box) }) { continue }
+                let gap = staying ? max(1, Self.labelGap - Self.stay) : Self.labelGap + Self.enter
+                let room = box.insetBy(dx: -gap, dy: -gap / 2)
+                guard pins.isFree(room, except: iconBox), held.isFree(room, except: iconBox), names.isFree(room), dots.isFree(box) else { continue }
+                plans[i].name = (box, side)
+                names.insert(box.insetBy(dx: -Self.labelGap, dy: -Self.labelGap / 2))
+                return
+            }
+        }
+        /// The selected place always has its name: under the balloon's tip, nudged sideways to stay on
+        /// screen, or beside the tip if a button is in the way there. Everything else goes around it.
+        func placePickedName(_ i: Int) {
+            let pt = points[i], size = plans[i].nameSize
+            var below = CGPoint(x: pt.x - size.width / 2, y: pt.y + 2)
+            if pt.x > 0, pt.x < bounds.width, size.width < bounds.width - 8 {
+                below.x = max(4, min(bounds.width - 4 - size.width, below.x))
+            }
+            var choice = (box: CGRect(origin: below, size: size), side: NSTextAlignment.center)
+            for (corner, side) in [(below, NSTextAlignment.center),
+                                   (CGPoint(x: pt.x - 10 - size.width, y: pt.y - size.height / 2 - 4), .right),
+                                   (CGPoint(x: pt.x + 10, y: pt.y - size.height / 2 - 4), .left)] {
+                let box = CGRect(origin: corner, size: size)
+                if obstacles.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(box) }) { continue }
+                if side == .center || (box.minX >= 2 && box.maxX <= bounds.width - 2) { choice = (box, side); break }
+            }
+            plans[i].name = choice
+            pins.insert(choice.box.insetBy(dx: -Self.labelGap, dy: -Self.labelGap / 2))
+        }
+        for i in order[..<staying] where plans[i].chip != nil {
+            if items[i].key == chosen {
+                plans[i].fits = true
+                pins.insert(plans[i].iconBox)
+                placePickedName(i)
+            } else {
+                plans[i].fits = placePin(i, new: false)
+                if plans[i].fits { placeName(i, staying: true) }
+            }
+        }
+        for i in order[..<staying] where plans[i].fits && plans[i].name == nil { placeName(i, staying: false) }
+        for i in order[staying...] where plans[i].chip != nil {
+            plans[i].fits = placePin(i, new: true)
+            guard plans[i].fits else { continue }
+            placeName(i, staying: true)
+            if plans[i].name == nil { placeName(i, staying: false) }
+        }
+
+        // One subtle stock color for every name: muted light gray on the dark map, muted dark gray on the light one.
+        let stock = dark ? UIColor(red: 0.80, green: 0.82, blue: 0.86, alpha: 1) : UIColor(red: 0.29, green: 0.30, blue: 0.33, alpha: 1)
+        let faint = Theme.Color.textTertiary.resolvedColor(with: traitCollection)
+
+        for i in order {
+            let item = items[i], pt = points[i], plan = plans[i]
+            guard let look = plan.look else { continue }
+            let picked = item.key == chosen
+
+            // On its way out: fades where it was, name and all, and takes no room.
             if item.leaving {
-                let a = fade(item.key, to: 0)
-                let mini = alphas["M" + item.key] ?? 0
-                emit(sprite, at: pt, scale: 1 - (1 - Self.miniScale) * CGFloat(mini), alpha: a)
-                if let l = lastLabel[item.key], (alphas["L" + item.key] ?? 0) > 0.01,
-                   let label = Sprites.label(atlas, text: item.name, color: l.color, colorKey: l.colorKey, dark: dark, align: l.align) {
-                    let la = fade("L" + item.key, to: 0)
-                    emit(label, at: CGPoint(x: pt.x + l.offset.x, y: pt.y + l.offset.y), alpha: min(la, a))
+                ease(&look.alpha, to: 0)
+                ease(&look.name, to: 0)
+                if look.alpha <= 0.01 { leavingDone = true; continue }
+                if look.pop > 0.02, let b = Sprites.balloon(atlas, emoji: item.emoji, dark: dark) {
+                    emit(b, at: pt, scale: CGFloat(0.35 + 0.65 * look.pop), alpha: look.alpha * min(1, look.pop / 0.35))
+                }
+                if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed) {
+                    emit(c, at: pt, scale: 1 - (1 - Self.miniScale) * CGFloat(look.mini), alpha: look.alpha * max(0, 1 - look.pop * 2))
+                }
+                if let side = look.side, look.name > 0.01, let l = name(item, side: side, color: look.color, colorKey: look.colorKey) {
+                    emit(l, at: CGPoint(x: pt.x + look.offset.x, y: pt.y + look.offset.y), alpha: min(look.name, look.alpha))
                 }
                 continue
             }
 
-            // Hidden if it would cover something already placed (the selected one always shows).
-            let ours: Bool = { if case .ours = item.mark { return true } else { return false } }()
-            let slack = shownIcons.contains(item.key) ? Self.stay : -Self.enter
-            let fits = selected || (grid.isFree(iconBox.insetBy(dx: slack, dy: slack))
-                                    && dots.isFree(iconBox.insetBy(dx: max(slack, 0), dy: max(slack, 0)), except: ours ? dotBox(pt) : nil))
-            if fits && !selected { nextIcons.insert(item.key) }
+            guard let chipSprite = plan.chip else { continue }
+            let balloon = plan.balloon, iconBox = plan.iconBox, fits = plan.fits
+            #if DEBUG
+            // One of Apple's that had room and lost it with the map at the same zoom and nothing
+            // selected: that should never happen (DMAPS_HUD=1 notes it in the hitch log).
+            if DebugHUD.enabled, look.shown, !fits, !item.ours, chosen == nil, !zooming, bounds.contains(pt) { debugMark("HID \(item.name)") }
+            #endif
+            look.shown = fits && !picked
+
             // Our places never disappear: one with no room shrinks to a mini dot (as Apple Maps does)
             // and only its name gives way. Apple's places without room fade out.
-            let a = fade(item.key, to: fits || ours ? 1 : 0)
-            let mini = ours && !selected ? fade("M" + item.key, to: fits ? 0 : 1) : 0
-            if selected {
-                emit(sprite, at: pt, scale: CGFloat(0.6 + 0.4 * pop), alpha: max(a, 0.3 + 0.7 * pop))
-            } else {
-                emit(sprite, at: pt, scale: 1 - (1 - Self.miniScale) * CGFloat(mini), alpha: a)
+            ease(&look.alpha, to: fits || item.ours ? 1 : 0)
+            ease(&look.mini, to: item.ours && !fits ? 1 : 0)
+
+            // Selected: it springs up into a balloon, tip on the place, and the round pin shrinks away
+            // under it. Deselected: back down, without the bounce.
+            let target: Float = picked ? 1 : 0
+            if look.pop != target || look.popSpeed != 0 {
+                let (k, c): (Float, Float) = picked ? (260, 19) : (520, 46)   // stiffness, damping
+                var left = dt
+                while left > 0 {
+                    let h = min(left, 1.0 / 240)
+                    look.popSpeed += (-k * (look.pop - target) - c * look.popSpeed) * h
+                    look.pop += look.popSpeed * h
+                    left -= h
+                }
+                if abs(look.pop - target) < 0.003, abs(look.popSpeed) < 0.05 { look.pop = target; look.popSpeed = 0 } else { animating = true }
             }
+            let pop = look.pop, popIn = max(0, min(1, pop))
+            if let balloon, popIn > 0.001 {
+                emit(balloon, at: pt, scale: CGFloat(0.35 + 0.65 * pop), alpha: look.alpha * min(1, popIn / 0.35))
+            }
+            if popIn < 0.5 {
+                emit(chipSprite, at: pt, scale: (1 - (1 - Self.miniScale) * CGFloat(look.mini)) * CGFloat(1 - 0.5 * popIn),
+                     alpha: look.alpha * (1 - popIn * 2))
+            }
+
             guard fits else {
-                _ = fade("L" + item.key, to: 0)
-                if ours {
-                    let m = iconBox.width * Self.miniScale
-                    let box = CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m)
-                    grid.insert(box)
-                    newPlaced.append((item.key, item.mark, box.insetBy(dx: -6, dy: -6)))
+                // No room for the name either.
+                ease(&look.name, to: 0)
+                if let side = look.side, look.name > 0.01, let l = name(item, side: side, color: look.color, colorKey: look.colorKey) {
+                    emit(l, at: CGPoint(x: pt.x + look.offset.x, y: pt.y + look.offset.y), alpha: min(look.name, look.alpha))
+                } else if look.name <= 0.01 { look.side = nil }
+                look.old = nil
+                if item.ours {
+                    let m = chip * Self.miniScale
+                    newPlaced.append((item.key, item.mark, CGRect(x: pt.x - m / 2, y: pt.y - m / 2, width: m, height: m).insetBy(dx: -6, dy: -6)))
                 }
                 continue
             }
-            grid.insert(iconBox)
 
-            // The name: right of the mark, else left, else below (selected: always below).
-            // Text reads toward its place: left-aligned on the right, right-aligned on the left, centered below.
-            var labelBox: CGRect?
-            let t = Sprites.labelLayout(item.name), h = Sprites.halo
-            let size = CGSize(width: t.width + h * 2 + 1, height: t.height + h * 2)
-            var candidates: [(CGPoint, NSTextAlignment)] = selected
-                ? [(CGPoint(x: pt.x - size.width / 2, y: pt.y + 2), .center)]
-                : [(CGPoint(x: iconBox.maxX + 1, y: pt.y - size.height / 2), .left),
-                   (CGPoint(x: iconBox.minX - 1 - size.width, y: pt.y - size.height / 2), .right),
-                   (CGPoint(x: pt.x - size.width / 2, y: iconBox.maxY), .center)]
-            // The side it was on last frame goes first, with slack; other sides need the full gap and more.
-            let wasOn = shownLabels[item.key]
-            if let w = wasOn, let i = candidates.firstIndex(where: { $0.1 == w }) { candidates.insert(candidates.remove(at: i), at: 0) }
-            var align = NSTextAlignment.left
-            for (origin, al) in candidates {
-                let box = CGRect(origin: origin, size: size)
-                let gap = al == wasOn ? max(1, Self.labelGap - Self.stay) : Self.labelGap + Self.enter
-                if selected || (grid.isFree(box.insetBy(dx: -gap, dy: -gap / 2), except: iconBox) && dots.isFree(box)) { labelBox = box; align = al; break }
+            let color = item.closed ? faint : stock, colorKey = item.closed ? "tertiary" : "stock"
+            if let (box, side) = plan.name {
+                let offset = CGPoint(x: box.minX - pt.x, y: box.minY - pt.y)
+                // Changing sides (or dropping under the balloon): the name fades out where it was while
+                // it fades in at its new spot.
+                if let was = look.side, was != side || abs(look.offset.y - offset.y) > 4, look.name > 0.05 {
+                    look.old = (look.offset, was, look.color, look.colorKey, look.name)
+                    look.name = 0
+                }
+                if let l = name(item, side: side, color: color, colorKey: colorKey) {
+                    look.side = side; look.offset = offset; look.color = color; look.colorKey = colorKey
+                    ease(&look.name, to: 1)
+                    emit(l, at: box.origin, alpha: min(look.name, look.alpha))
+                }
+            } else {
+                ease(&look.name, to: 0)
+                if let was = look.side, look.name > 0.01, let l = name(item, side: was, color: look.color, colorKey: look.colorKey) {
+                    emit(l, at: CGPoint(x: pt.x + look.offset.x, y: pt.y + look.offset.y), alpha: min(look.name, look.alpha))
+                } else if look.name <= 0.01 { look.side = nil }
             }
-            if labelBox != nil, !selected { nextLabels[item.key] = align }
-            let la = fade("L" + item.key, to: labelBox == nil ? 0 : 1)
-            if let box = labelBox,
-               let label = Sprites.label(atlas, text: item.name, color: labelColor, colorKey: labelKey, dark: dark, align: align) {
-                grid.insert(box.insetBy(dx: -Self.labelGap, dy: -Self.labelGap / 2))
-                emit(label, at: box.origin, alpha: min(la, a))
-                lastLabel[item.key] = (CGPoint(x: box.minX - pt.x, y: box.minY - pt.y), align, labelColor, labelKey)
+            if var old = look.old {
+                ease(&old.alpha, to: 0, rate: 18)
+                look.old = old.alpha > 0.01 ? old : nil
+                if old.alpha > 0.01, let l = name(item, side: old.side, color: old.color, colorKey: old.colorKey) {
+                    emit(l, at: CGPoint(x: pt.x + old.offset.x, y: pt.y + old.offset.y), alpha: min(old.alpha, look.alpha))
+                }
             }
-            newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: -8, dy: -8).union(labelBox ?? iconBox)))
+            newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: -8, dy: -8).union(plan.name?.box ?? iconBox)))
         }
         placed = newPlaced
+        // Places that have finished fading out are dropped, and the rest laid out once more without them.
+        if leavingDone { itemsDirty = true; animating = true }
+        lastScale = Double(sx)
+        // Sprites that had to wait for the next frame (see SpriteAtlas): there has to be a next frame.
+        if atlas.starved { animating = true }
 
         // Front-most last: the list is highest priority first, so draw it reversed.
         sprites.reverse()
@@ -456,6 +701,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Keep asking for frames while anything fades or grows, and until the map's picture has caught
         // up with its camera; otherwise wait to be asked.
         if camera != frameSync.reported { animating = true }
+        wasAnimating = animating
         if animationLink.isPaused == animating { animationLink.isPaused = !animating }
     }
 }
@@ -474,22 +720,20 @@ private struct CollisionGrid {
 
     init(cell: CGFloat) { self.cell = cell }
 
-    private func cells(_ r: CGRect) -> [Int] {
+    private func cells(_ r: CGRect, _ body: (Int) -> Bool) -> Bool {
         let x0 = Int(floor(r.minX / cell)), x1 = Int(floor(r.maxX / cell))
         let y0 = Int(floor(r.minY / cell)), y1 = Int(floor(r.maxY / cell))
-        var out: [Int] = []
-        for x in x0...x1 { for y in y0...y1 { out.append(x &* 73_856_093 ^ y &* 19_349_663) } }
-        return out
-    }
-
-    func isFree(_ r: CGRect, except own: CGRect? = nil) -> Bool {
-        for c in cells(r) {
-            if buckets[c]?.contains(where: { $0 != own && $0.intersects(r) }) == true { return false }
-        }
+        for x in x0...x1 { for y in y0...y1 { if !body(x &* 73_856_093 ^ y &* 19_349_663) { return false } } }
         return true
     }
 
+    func isFree(_ r: CGRect, except own: CGRect? = nil) -> Bool {
+        cells(r) { c in buckets[c]?.contains(where: { $0 != own && $0.intersects(r) }) != true }
+    }
+
     mutating func insert(_ r: CGRect) {
-        for c in cells(r) { buckets[c, default: []].append(r) }
+        var keys: [Int] = []
+        _ = cells(r) { keys.append($0); return true }
+        for c in keys { buckets[c, default: []].append(r) }
     }
 }
