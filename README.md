@@ -63,8 +63,12 @@ clock.
 |---|---|
 | `scripts/record-flow.sh <Class/test> <outdir>` | Screen recording of a `DMapsUITests/FlowUITests` flow driven with real touches (search, a place, back, pins, sheet drags, panning) |
 | `scripts/record-app.sh <outdir> <seconds> DMAPS_SCREEN=zoom` | Screen recording of the app moving its own map (`zoom`, `pan`, `roam`, `tour`) |
-| `scripts/cut.sh <outdir> <offset> <name> <from ms> <to ms> --fps 30` | Contact sheets of a stretch of a recording, by the clock in the frames, to look at an animation frame by frame |
+| `scripts/cut.sh <outdir> clock [seconds]` | Writes `clock.png`: what the app's clock reads that many seconds into the recording (20 if not given). The offset below is those seconds minus that reading. Read it near the stretch you want: the offset is not the same all the way through a recording (it has moved by almost a second within one) |
+| `scripts/cut.sh <outdir> <offset> <name> <from ms> <to ms>` | Contact sheets of every frame in a stretch of a recording, by the clock in the frames, to look at an animation frame by frame (`--every 2` or `--fps 30` for longer stretches, `--crop x:y:w:h` for a close-up) |
 | `scripts/profile-flow.sh <Class/test> <outdir>` | Time Profiler trace of a flow, exported as `tp.xml` |
+
+The recordings are only good read from their start, which is what `cut.sh` does. A seek into one (`ffmpeg -ss`
+before `-i`) comes back with frames missing or out of order wherever the screen was moving.
 
 ## Not yet
 

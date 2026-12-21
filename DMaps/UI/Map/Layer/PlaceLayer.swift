@@ -396,6 +396,31 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             sprites.append(SpriteInstance(rect: SIMD4(px, py, Float(w) * scale, Float(h) * scale),
                                           uv: e.uv, alpha: alpha * Self.probeAlpha))
         }
+        // A pin anywhere between resting (pop 0: the round pin, on the place) and selected (pop 1: the
+        // balloon, its tip on the place). One shape all the way: the round pin lifts off the place
+        // onto the balloon's head, which uncovers the tail under it, and then fades into the head it
+        // is sitting on. (Each used to fade where it rests, the pin on the place and the balloon
+        // above it, which showed the emoji twice for a few frames, longest on the way back down.)
+        func emitPin(chip c: SpriteAtlas.Entry, balloon b: SpriteAtlas.Entry?, at pt: CGPoint, pop: Float, mini: Float, alpha: Float) {
+            let rest = 1 - (1 - Self.miniScale) * CGFloat(mini)
+            guard let b else { emit(c, at: pt, scale: rest, alpha: alpha); return }
+            func smooth(_ from: CGFloat, _ to: CGFloat, _ x: CGFloat) -> CGFloat {
+                let t = max(0, min(1, (x - from) / (to - from)))
+                return t * t * (3 - 2 * t)
+            }
+            let p = CGFloat(max(0, min(1, pop)))
+            let s = 1 - 0.55 * CGFloat(1 - pop)         // the balloon grows about its tip (and past 1 on the bounce)
+            // The pin first, which puts it on top (the list is drawn back to front).
+            if p < 0.55 {
+                let onHead = smooth(0, 0.3, p)          // 0 on the place … 1 on the balloon's head, and its size
+                let headUp = (Sprites.balloonHead / 2 + Sprites.balloonTip) * s
+                let headScale = s * Sprites.balloonHead / Sprites.chipSize
+                emit(c, at: CGPoint(x: pt.x, y: pt.y - headUp * onHead), scale: rest + (headScale - rest) * onHead,
+                     alpha: alpha * Float(1 - smooth(0.3, 0.55, p)))
+            }
+            // The balloon not before the pin is nearly on its head: lower down, the head would show over the pin's top.
+            if p > 0.12 { emit(b, at: pt, scale: s, alpha: alpha * Float(smooth(0.12, 0.3, p))) }
+        }
         /// A name's sprite, drawn at an offset from its place.
         func name(_ item: Item, side: NSTextAlignment, color: UIColor, colorKey: String) -> SpriteAtlas.Entry? {
             Sprites.label(atlas, text: item.name, color: color, colorKey: colorKey, dark: dark, align: side)
@@ -581,11 +606,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 ease(&look.alpha, to: 0)
                 ease(&look.name, to: 0)
                 if look.alpha <= 0.01 { leavingDone = true; continue }
-                if look.pop > 0.02, let b = Sprites.balloon(atlas, emoji: item.emoji, dark: dark) {
-                    emit(b, at: pt, scale: CGFloat(0.35 + 0.65 * look.pop), alpha: look.alpha * min(1, look.pop / 0.35))
-                }
                 if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed) {
-                    emit(c, at: pt, scale: 1 - (1 - Self.miniScale) * CGFloat(look.mini), alpha: look.alpha * max(0, 1 - look.pop * 2))
+                    emitPin(chip: c, balloon: look.pop > 0.02 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark) : nil,
+                            at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
                 }
                 if let side = look.side, look.name > 0.01, let l = name(item, side: side, color: look.color, colorKey: look.colorKey) {
                     emit(l, at: CGPoint(x: pt.x + look.offset.x, y: pt.y + look.offset.y), alpha: min(look.name, look.alpha))
@@ -612,7 +635,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let target: Float = picked ? 1 : 0
             if look.pop != target || look.popSpeed != 0 {
                 let (k, c): (Float, Float) = picked ? (260, 19) : (520, 46)   // stiffness, damping
-                var left = dt
+                // A late frame moves it on by one frame's worth, no more: the tap that starts this also
+                // opens the place's page, and the frame that pays for that would skip the lift-off.
+                var left = min(dt, 1.0 / 60)
                 while left > 0 {
                     let h = min(left, 1.0 / 240)
                     look.popSpeed += (-k * (look.pop - target) - c * look.popSpeed) * h
@@ -621,14 +646,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 }
                 if abs(look.pop - target) < 0.003, abs(look.popSpeed) < 0.05 { look.pop = target; look.popSpeed = 0 } else { animating = true }
             }
-            let pop = look.pop, popIn = max(0, min(1, pop))
-            if let balloon, popIn > 0.001 {
-                emit(balloon, at: pt, scale: CGFloat(0.35 + 0.65 * pop), alpha: look.alpha * min(1, popIn / 0.35))
-            }
-            if popIn < 0.5 {
-                emit(chipSprite, at: pt, scale: (1 - (1 - Self.miniScale) * CGFloat(look.mini)) * CGFloat(1 - 0.5 * popIn),
-                     alpha: look.alpha * (1 - popIn * 2))
-            }
+            emitPin(chip: chipSprite, balloon: balloon, at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
 
             guard fits else {
                 // No room for the name either.
@@ -647,16 +665,28 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let color = item.closed ? faint : stock, colorKey = item.closed ? "tertiary" : "stock"
             if let (box, side) = plan.name {
                 let offset = CGPoint(x: box.minX - pt.x, y: box.minY - pt.y)
-                // Changing sides (or dropping under the balloon): the name fades out where it was while
-                // it fades in at its new spot.
-                if let was = look.side, was != side || abs(look.offset.y - offset.y) > 4, look.name > 0.05 {
-                    look.old = (look.offset, was, look.color, look.colorKey, look.name)
-                    look.name = 0
+                var at = offset
+                if let was = look.side, look.name > 0.05 {
+                    let dx = offset.x - look.offset.x, dy = offset.y - look.offset.y
+                    if was == side, abs(dx) <= 24, abs(dy) <= 24 {
+                        // The same side, a little way off (under the balloon as it springs up, back
+                        // under the pin as it goes down): the name slides there with the pin. (Faded
+                        // out and in so close together, it read as the text doubled.)
+                        if abs(dx) > 0.5 || abs(dy) > 0.5 {
+                            let k = CGFloat(min(1, dt * 16))
+                            at = CGPoint(x: look.offset.x + dx * k, y: look.offset.y + dy * k)
+                            animating = true
+                        }
+                    } else if was != side || abs(dy) > 4 {
+                        // Changing sides: the name fades out where it was while it fades in at its new spot.
+                        look.old = (look.offset, was, look.color, look.colorKey, look.name)
+                        look.name = 0
+                    }
                 }
                 if let l = name(item, side: side, color: color, colorKey: colorKey) {
-                    look.side = side; look.offset = offset; look.color = color; look.colorKey = colorKey
+                    look.side = side; look.offset = at; look.color = color; look.colorKey = colorKey
                     ease(&look.name, to: 1)
-                    emit(l, at: box.origin, alpha: min(look.name, look.alpha))
+                    emit(l, at: CGPoint(x: pt.x + at.x, y: pt.y + at.y), alpha: min(look.name, look.alpha))
                 }
             } else {
                 ease(&look.name, to: 0)
