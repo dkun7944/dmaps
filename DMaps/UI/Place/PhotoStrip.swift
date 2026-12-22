@@ -32,6 +32,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
     /// A new place: start over.
     func reset() {
         shown = []
+        arrival += 1
         morphing = false
         collection.layer.removeAllAnimations()
         collection.alpha = 1
@@ -47,6 +48,8 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
     private let ghost = UIView()
 
     private func layoutGhost(animated: Bool) {
+        // While the shapes wait for the first pictures, they stay: `reveal` takes them away.
+        guard !morphing else { return }
         let on = pending && shown.isEmpty
         if on, ghost.subviews.isEmpty {
             ghost.isUserInteractionEnabled = false
@@ -141,6 +144,39 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
         }
         // Only one photo: the second shape closes up past the edge.
         if to.count == 1 { to.append(CGRect(x: bounds.width + Theme.Radius.m, y: 0, width: 0, height: Self.height)) }
+        // The shapes stay as they are until the first pictures themselves are in (three seconds at
+        // most), and then it all happens at once: the shapes take the photos' sizes as the photos
+        // come up in them. (Done as soon as the list came, the shapes resized and stood empty, and
+        // the pictures faded in a moment later: one after the other.)
+        morphing = true
+        collection.alpha = 0
+        arrival += 1
+        let turn = arrival
+        let first = Array(shown.prefix(2))
+        Task { [weak self] in
+            await withTaskGroup(of: Bool.self) { group in
+                for p in first { group.addTask { _ = await PhotoCache.shared.image(p, width: 300); return false } }
+                group.addTask { try? await Task.sleep(for: .seconds(3)); return true }
+                // Until the pictures are all in, or time's up.
+                var got = 0
+                for await timedOut in group {
+                    if timedOut { break }
+                    got += 1
+                    if got == first.count { break }
+                }
+                group.cancelAll()
+            }
+            // A beat for the tiles to take their pictures from the cache.
+            try? await Task.sleep(for: .milliseconds(30))
+            guard let self, self.arrival == turn, !self.shown.isEmpty else { return }
+            self.reveal(to)
+        }
+    }
+    /// Counts arrivals, so one that's overtaken (a new place) is dropped.
+    private var arrival = 0
+
+    private func reveal(_ to: [CGRect]) {
+        debugMark("photos reveal: \(shown.prefix(2).filter { PhotoCache.shared.cached($0, width: 300) != nil }.count) pictures in")
         // From wherever the breathing had it, up to full.
         let now = ghost.layer.presentation()?.opacity ?? 1
         ghost.layer.removeAnimation(forKey: "breathe")
@@ -149,8 +185,6 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
         up.toValue = 1
         up.duration = 0.15
         ghost.layer.add(up, forKey: "up")
-        morphing = true
-        collection.alpha = 0
         UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
             for (v, r) in zip(self.ghost.subviews, to) { v.frame = r }
         }
