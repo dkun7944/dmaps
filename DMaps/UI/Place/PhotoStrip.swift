@@ -33,7 +33,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
     func reset() {
         shown = []
         arrival += 1
-        morphing = false
+        if morphing { endMorph() }
         collection.layer.removeAllAnimations()
         collection.alpha = 1
         UIView.performWithoutAnimation {
@@ -175,6 +175,10 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
     /// Counts arrivals, so one that's overtaken (a new place) is dropped.
     private var arrival = 0
 
+    /// One element does all of it: each shape holds its picture (at the size the tile will be),
+    /// and widens to that size as the picture comes up in it. The real tiles are kept out of sight
+    /// until that's done and then take over, the same to the pixel. (With the tiles fading in over
+    /// the shapes, two things of different widths showed through each other.)
     private func reveal(_ to: [CGRect]) {
         debugMark("photos reveal: \(shown.prefix(2).filter { PhotoCache.shared.cached($0, width: 300) != nil }.count) pictures in")
         // From wherever the breathing had it, up to full.
@@ -185,17 +189,45 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
         up.toValue = 1
         up.duration = 0.15
         ghost.layer.add(up, forKey: "up")
-        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
+
+        var pictures: [UIImageView] = []
+        for (i, shape) in ghost.subviews.enumerated() where i < shown.count {
+            shape.clipsToBounds = true
+            let v = UIImageView(image: PhotoCache.shared.cached(shown[i], width: 300))
+            v.contentMode = .scaleAspectFill
+            v.clipsToBounds = true
+            v.frame = CGRect(origin: .zero, size: to[i].size)
+            v.alpha = 0
+            shape.addSubview(v)
+            pictures.append(v)
+        }
+        // The tiles the shapes stand for stay out of sight; any others showing come up with them.
+        collection.alpha = 1
+        collection.layoutIfNeeded()
+        let cells = collection.indexPathsForVisibleItems.compactMap { i in collection.cellForItem(at: i).map { (i.item, $0) } }
+        for (_, c) in cells { c.contentView.alpha = 0 }
+
+        UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
             for (v, r) in zip(self.ghost.subviews, to) { v.frame = r }
-        }
-        // At the same time, not after: the photos come up as the shapes take their sizes.
-        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
-            self.collection.alpha = 1
-            self.ghost.alpha = 0
+            for v in pictures { v.alpha = 1 }
+            for (i, c) in cells where i >= 2 { c.contentView.alpha = 1 }
         } completion: { _ in
-            self.morphing = false
-            self.setNeedsLayout()
+            guard self.morphing, pictures.first?.superview != nil else { return }
+            self.endMorph()
         }
+    }
+
+    /// The tiles take over from the shapes.
+    private func endMorph() {
+        morphing = false
+        for c in collection.visibleCells { c.contentView.alpha = 1 }
+        for shape in ghost.subviews {
+            shape.layer.removeAllAnimations()
+            shape.subviews.forEach { $0.removeFromSuperview() }
+        }
+        ghost.layer.removeAllAnimations()
+        ghost.alpha = 0
+        setNeedsLayout()
     }
     private var morphing = false
 
@@ -220,6 +252,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
 
         func load(_ p: Place.Photo) {
             task?.cancel()
+            contentView.alpha = 1
             task = image.showPhoto(p, width: 300)
         }
     }
