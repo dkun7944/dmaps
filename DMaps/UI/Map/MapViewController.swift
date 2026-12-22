@@ -140,6 +140,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                     debugMark("DMAPS_APPLE: \(item.name ?? "") \(c.latitude),\(c.longitude)")
                     self.map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 500, longitudinalMeters: 500), animated: false)
                     self.openApple(ApplePOI(key: "a:debug|\(item.name ?? "")", name: item.name ?? "", coordinate: c, category: item.pointOfInterestCategory))
+                    // DMAPS_CARD=1: and then Apple's card for it.
+                    if ProcessInfo.processInfo.environment["DMAPS_CARD"] != nil {
+                        try? await Task.sleep(for: .seconds(5))
+                        (self.sheet?.nav.topViewController as? PlaceViewController)?.showAppleCard()
+                    }
                 }
             }
         }
@@ -223,7 +228,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let region = map.region
         searchTask = Task { [weak self] in
             do {
-                let places = try await PlacesAPI.search(q, in: region)
+                // Google's, and with them the places only Apple has.
+                async let apple = PlacesAPI.isDemo ? [] : ApplePlaces.search(q, in: region)
+                let google = try await PlacesAPI.search(q, in: region)
+                let places = ApplePlaces.merged(google, with: await apple, for: q)
                 guard !Task.isCancelled, let self else { return }
                 // The top rows' photos start loading before the rows are even laid out.
                 PlaceCell.warm(Array(places.prefix(4)))
@@ -405,30 +413,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         return nil
     }
 
-    /// What Apple itself has for one of its places, for when Google doesn't list it: its address,
-    /// phone and website, and what kind of place it is. (No rating, photos or hours: MapKit doesn't
-    /// give those.) Nil if Apple has none of them either.
+    /// What Apple itself has for one of its places, for when Google doesn't list it (see
+    /// ApplePlaces). Nil if Apple has nothing to say about it either.
     private static func apple(for a: ApplePOI, as stub: Place) async -> Place? {
-        let request = MKLocalPointsOfInterestRequest(center: a.coordinate, radius: 80)
-        guard let items = try? await MKLocalSearch(request: request).start().mapItems else { return nil }
-        let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
-        func far(_ i: MKMapItem) -> Double { here.distance(from: CLLocation(latitude: i.placemark.coordinate.latitude, longitude: i.placemark.coordinate.longitude)) }
-        let same = items.filter { NameMatch.score(a.name, $0.name ?? "") >= NameMatch.enough }
-        guard let item = same.min(by: { far($0) < far($1) }) else { return nil }
-        var p = stub
-        let m = item.placemark
-        let street = [m.subThoroughfare, m.thoroughfare].compactMap { $0 }.joined(separator: " ")
-        let town = [m.locality, [m.administrativeArea, m.postalCode].compactMap { $0 }.joined(separator: " ")].compactMap { $0 }.filter { !$0.isEmpty }
-        let address = ([street] + town).filter { !$0.isEmpty }.joined(separator: ", ")
-        p.address = address.isEmpty ? nil : address
-        p.shortAddress = street.isEmpty ? nil : street
-        p.phone = item.phoneNumber
-        p.website = item.url
-        // "MKPOICategoryFoodMarket" → "Food Market".
-        if let raw = (item.pointOfInterestCategory ?? a.category)?.rawValue.replacingOccurrences(of: "MKPOICategory", with: "") {
-            p.category = raw.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
-        }
-        guard p.address != nil || p.phone != nil || p.website != nil else { return nil }
+        guard let item = await ApplePlaces.item(named: a.name, at: a.coordinate), var p = ApplePlaces.place(item, id: stub.id) else { return nil }
+        p.name = stub.name
         return p
     }
 

@@ -95,6 +95,13 @@ enum PlacesAPI {
     /// Photo bytes at most `pixels` wide.
     static func photo(_ photo: Place.Photo, pixels: Int) async throws -> Data {
         if photo.name.hasPrefix("demo:") { return DemoPlaces.photo(photo) }
+        // One of Apple's places: the street outside it (see ApplePlaces).
+        if photo.name.hasPrefix("lookaround:") {
+            let at = photo.name.dropFirst("lookaround:".count).split(separator: ",").compactMap { Double($0) }
+            guard at.count == 2, let image = await ApplePlaces.lookAround(CLLocationCoordinate2D(latitude: at[0], longitude: at[1]), pixels: pixels),
+                  let data = image.jpegData(compressionQuality: 0.85) else { throw Failure.http(404, "no look around") }
+            return data
+        }
         let px = min(4800, pixels)
         var comps = URLComponents(string: "https://places.googleapis.com/v1/\(photo.name)/media")!
         comps.queryItems = [URLQueryItem(name: "maxWidthPx", value: "\(px)"), URLQueryItem(name: "key", value: apiKey)]

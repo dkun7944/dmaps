@@ -318,6 +318,26 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     /// `fading`: the page is showing and more has come for the same place (its details, or the star
     /// was tapped): what's new fades in, and what's there already is left as it is.
+    /// Apple's own card for the place, over the page.
+    func showAppleCard() {
+        let place = self.place
+        Task { [weak self] in
+            guard let item = await ApplePlaces.item(for: place), let self, self.place.id == place.id else {
+                if let v = self?.view { Toast.show("Apple Maps has no more on this place", symbol: "exclamationmark.circle.fill", in: v) }
+                return
+            }
+            // The whole record, by Apple's id for the place: a search's item is a thinner one.
+            var whole = item
+            if let id = item.identifier, let full = try? await MKMapItemRequest(mapItemIdentifier: id).mapItem { whole = full }
+            debugMark("apple card: id \(item.identifier?.rawValue ?? "none")")
+            let card = MKMapItemDetailViewController(mapItem: whole)
+            card.modalPresentationStyle = .pageSheet
+            card.sheetPresentationController?.detents = [.medium(), .large()]
+            card.sheetPresentationController?.prefersGrabberVisible = true
+            self.present(card, animated: true)
+        }
+    }
+
     private var bookingURL: URL? { place.reserveURL ?? (place.reservable == true ? place.googleMapsURL : nil) }
     private var callURL: URL? { place.phone.flatMap { URL(string: "tel:\($0.filter { $0.isNumber || $0 == "+" })") } }
 
@@ -365,6 +385,12 @@ final class PlaceViewController: UIViewController, SheetPage {
         if place.menuURL != nil {
             wanted.append(("menu", { [unowned self] in
                 Self.secondaryPill("Menu", symbol: "menucard") { [weak self] in if let u = self?.place.menuURL { UIApplication.shared.open(u) } }
+            }))
+        }
+        // One of Apple's places: its hours and photos are only to be had in Apple's own card.
+        if ApplePlaces.isApple(place), lookup == .none {
+            wanted.append(("applecard", { [unowned self] in
+                Self.secondaryPill("Hours & more", symbol: "clock") { [weak self] in self?.showAppleCard() }
             }))
         }
         if callURL != nil {
@@ -750,7 +776,7 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     /// Google's terms ask for attribution when their data shows on another map.
     private var footerText: String {
-        if place.id.hasPrefix("apple:") { return "Not on Google Maps. Address, phone and website from Apple Maps." }
+        if ApplePlaces.isApple(place) { return "Not on Google Maps. Place data from Apple Maps; the photo is Apple's Look Around." }
         var text = PlacesAPI.isDemo ? "Sample data" : "Place data and photos from Google"
         if let author = place.photos.first?.author { text += " · Photo: \(author)" }
         return text
