@@ -160,6 +160,8 @@ final class HoursStore {
         var best: (place: Place, score: Double, far: Double)?
         for dx in -1...1 { for dy in -1...1 {
             for p in cells[Tile(z: home.z, x: home.x + dx, y: home.y + dy)] ?? [] {
+                // Roughly near first (a subtraction), before the exact distance.
+                guard abs(p.latitude - a.coordinate.latitude) < 0.001, abs(p.longitude - a.coordinate.longitude) < 0.0014 else { continue }
                 let d = here.distance(from: CLLocation(latitude: p.latitude, longitude: p.longitude))
                 guard d < 80 else { continue }
                 let s = NameMatch.score(a.name, p.name)

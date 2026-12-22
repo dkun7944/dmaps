@@ -324,6 +324,7 @@ final class PlaceViewController: UIViewController, SheetPage {
                 guard full != self.place else { return settle() }
                 self.detailsPending = false
                 self.place = full
+                debugMark("details in: \(full.photos.count) photos")
                 Favorites.shared.refresh(full)
                 self.render(fading: true)
                 self.findLinks()
@@ -381,8 +382,10 @@ final class PlaceViewController: UIViewController, SheetPage {
         status.attributedText = PlaceCell.statusLine(place, walk: sheet?.mapController?.walkText(to: place))
         photos.photos = place.photos
         // On their way: the strip keeps its room, with shapes in it.
-        photos.pending = detailsPending && place.photos.isEmpty && lookup == .none
-        photos.isHidden = place.photos.isEmpty && !photos.pending
+        let photosPending = detailsPending && place.photos.isEmpty && lookup == .none
+        photos.isHidden = place.photos.isEmpty && !photosPending
+        // (After it's unhidden: a hidden view's shapes wouldn't start breathing.)
+        photos.pending = photosPending
 
         if lookup != .none {
             actions.arrangedSubviews.forEach { $0.removeFromSuperview() }

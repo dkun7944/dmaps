@@ -120,7 +120,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         }
         map.addGestureRecognizer(touches)
         applePOIs.onChange = { [weak self] in self?.refreshApplePOIs() }
-        hours.onChange = { [weak self] in self?.refreshApplePOIs() }
+        hours.onChange = { [weak self] in self?.hoursChanged() }
         applyStyle()
 
         let start = ProcessInfo.processInfo.environment["DMAPS_DEMO"] == "1" || PlacesAPI.isDemo ? DemoPlaces.center
@@ -518,6 +518,24 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// Apple's places near what's on screen, from what's been looked up so far; none while zoomed out,
     /// and none during a search: then the map shows the results and nothing else.
+    /// Google's places come in a square at a time, a few a second while an area loads, and showing
+    /// each lot means going over every place on the map again (60 ms). So what's come is shown
+    /// together: at most twice a second, and not while the map is moving or under a finger.
+    private func hoursChanged() {
+        guard !hoursWaiting else { return }
+        hoursWaiting = true
+        func later(_ wait: TimeInterval) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self else { return }
+                if self.isMoving || self.isTouched { return later(0.25) }
+                self.hoursWaiting = false
+                self.refreshApplePOIs()
+            }
+        }
+        later(0.5)
+    }
+    private var hoursWaiting = false
+
     private func refreshApplePOIs() {
         let r = flatRegion
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn, query == nil else { return placeLayer.setApple([]) }

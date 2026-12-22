@@ -38,8 +38,23 @@ enum NameMatch {
         return short.count >= 4 && long.hasPrefix(short) && long.count - short.count <= 2
     }
 
+    /// A name made ready to compare, worked out once: the map asks about the same few thousand
+    /// names over and over as places come in (doing this each time cost most of every frame).
+    private struct Ready { var key: String; var words: [String] }
+    private static var ready: [String: Ready] = [:]
+    private static let lock = NSLock()
+    private static func prepared(_ s: String) -> Ready {
+        lock.lock(); defer { lock.unlock() }
+        if let r = ready[s] { return r }
+        if ready.count > 20_000 { ready.removeAll(keepingCapacity: true) }
+        let r = Ready(key: key(s), words: words(s))
+        ready[s] = r
+        return r
+    }
+
     static func score(_ a: String, _ b: String) -> Double {
-        let ka = key(a), kb = key(b)
+        let ra = prepared(a), rb = prepared(b)
+        let ka = ra.key, kb = rb.key
         guard !ka.isEmpty, !kb.isEmpty else { return 0 }
         if ka == kb { return 1 }
         let (short, long) = ka.count <= kb.count ? (ka, kb) : (kb, ka)
@@ -49,7 +64,7 @@ enum NameMatch {
         let shared = zip(ka, kb).prefix { $0 == $1 }.count
         if shared >= 6 || (shared >= 4 && Double(shared) >= Double(short.count) * 0.7) { return 0.7 }
         // Enough of the telling words in common.
-        let wa = words(a), wb = words(b)
+        let wa = ra.words, wb = rb.words
         guard !wa.isEmpty, !wb.isEmpty else { return 0 }
         let (few, many) = wa.count <= wb.count ? (wa, wb) : (wb, wa)
         let hits = few.filter { w in many.contains { same(w, $0) } }.count

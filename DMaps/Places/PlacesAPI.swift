@@ -102,6 +102,7 @@ enum PlacesAPI {
                   let data = image.jpegData(compressionQuality: 0.85) else { throw Failure.http(404, "no look around") }
             return data
         }
+        await debugWait()
         let px = min(4800, pixels)
         var comps = URLComponents(string: "https://places.googleapis.com/v1/\(photo.name)/media")!
         comps.queryItems = [URLQueryItem(name: "maxWidthPx", value: "\(px)"), URLQueryItem(name: "key", value: apiKey)]
@@ -122,7 +123,15 @@ enum PlacesAPI {
         return req
     }
 
+    /// DMAPS_SLOW=<seconds>: every answer from Google comes that much later, to watch the page wait.
+    static func debugWait() async {
+        #if DEBUG
+        if let s = ProcessInfo.processInfo.environment["DMAPS_SLOW"].flatMap(Double.init) { try? await Task.sleep(for: .seconds(s)) }
+        #endif
+    }
+
     private static func send(_ req: URLRequest) async throws -> [String: Any] {
+        await debugWait()
         let (data, resp) = try await URLSession.shared.data(for: req)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         if let code = (resp as? HTTPURLResponse)?.statusCode, code >= 300 {

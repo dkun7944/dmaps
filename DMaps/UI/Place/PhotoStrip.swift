@@ -1,7 +1,7 @@
 import UIKit
 
 /// A horizontal row of photos, edge to edge, first one larger. Tap one to open it full screen.
-final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDelegate {
+final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var onTap: ((Int) -> Void)?
     /// Setting a fuller list for the same place (details arriving after the search result) keeps the
     /// photos already showing and only adds the rest: Google names photos differently per request, so
@@ -13,16 +13,34 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
             if !shown.isEmpty, newValue.count > shown.count {
                 let start = shown.count
                 shown += newValue.dropFirst(start)
-                collection.insertItems(at: (start..<shown.count).map { IndexPath(item: $0, section: 0) })
+                // Put in place, not slid in: they're past the ones showing.
+                UIView.performWithoutAnimation {
+                    collection.insertItems(at: (start..<shown.count).map { IndexPath(item: $0, section: 0) })
+                }
             } else if shown.isEmpty || newValue.count < shown.count {
+                let fromShapes = shown.isEmpty && !newValue.isEmpty && ghost.alpha > 0.01 && window != nil
                 shown = newValue
-                collection.reloadData()
+                UIView.performWithoutAnimation {
+                    collection.reloadData()
+                    collection.layoutIfNeeded()
+                }
+                if fromShapes { arrive() } else { layoutGhost(animated: false) }
             }
         }
     }
     private var shown: [Place.Photo] = []
     /// A new place: start over.
-    func reset() { shown = []; collection.reloadData() }
+    func reset() {
+        shown = []
+        morphing = false
+        collection.layer.removeAllAnimations()
+        collection.alpha = 1
+        UIView.performWithoutAnimation {
+            collection.reloadData()
+            collection.contentOffset = .zero
+        }
+        setNeedsLayout()
+    }
 
     /// The photos are on their way: shapes hold their place until they come.
     var pending = false { didSet { layoutGhost(animated: window != nil) } }
@@ -49,7 +67,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard ghost.subviews.count == 2 else { return }
+        guard ghost.subviews.count == 2, !morphing else { return }
         ghost.frame = bounds
         let g = Theme.Space.gutter, first: CGFloat = 266
         ghost.subviews[0].frame = CGRect(x: g, y: 0, width: first, height: Self.height)
@@ -62,19 +80,18 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
     }
     static let height: CGFloat = 200
 
+    /// Every tile's size is known before it's laid out (from the photo's own shape). With sizes
+    /// that were first guessed and then measured, each tile came in at the guess and jumped.
     private lazy var collection: UICollectionView = {
-        let layout = UICollectionViewCompositionalLayout { [weak self] _, _ in
-            let size = NSCollectionLayoutSize(widthDimension: .estimated(150), heightDimension: .absolute(Self.height))
-            let item = NSCollectionLayoutItem(layoutSize: size)
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: size, subitems: [item])
-            let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = Theme.Space.s
-            section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: Theme.Space.gutter, bottom: 0, trailing: Theme.Space.gutter)
-            section.orthogonalScrollingBehavior = .continuous
-            _ = self
-            return section
-        }
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.minimumLineSpacing = Theme.Space.s
+        layout.minimumInteritemSpacing = Theme.Space.s
+        layout.estimatedItemSize = .zero
+        layout.sectionInset = UIEdgeInsets(top: 0, left: Theme.Space.gutter, bottom: 0, right: Theme.Space.gutter)
         let c = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        c.showsHorizontalScrollIndicator = false
+        c.alwaysBounceHorizontal = true
         c.backgroundColor = .clear
         c.dataSource = self
         c.delegate = self
@@ -96,21 +113,62 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "c", for: indexPath) as! Cell
-        let p = photos[indexPath.item]
-        // Keep each photo's shape (within reason) so the row reads like a contact sheet.
-        let ratio = p.width > 0 && p.height > 0 ? CGFloat(p.width) / CGFloat(p.height) : 4 / 3
-        cell.width = Self.height * min(max(ratio, 0.66), 1.6) * (indexPath.item == 0 ? 1.15 : 1)
-        cell.load(p)
+        cell.load(photos[indexPath.item])
         return cell
     }
+
+    /// Each photo keeps its shape (within reason), so the row reads like a contact sheet; the first is larger.
+    private func width(_ i: Int) -> CGFloat {
+        let p = shown[i]
+        let ratio = p.width > 0 && p.height > 0 ? CGFloat(p.width) / CGFloat(p.height) : 4 / 3
+        return (Self.height * min(max(ratio, 0.66), 1.6) * (i == 0 ? 1.15 : 1)).rounded()
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
+        CGSize(width: width(indexPath.item), height: Self.height)
+    }
+
+    /// The photos have come where the shapes were: the shapes take the photos' sizes, and the photos
+    /// come up in them.
+    private func arrive() {
+        debugMark("photos arrive: shapes to \(shown.count) photos")
+        let g = Theme.Space.gutter
+        var to: [CGRect] = []
+        var x = g
+        for i in 0..<min(2, shown.count) {
+            to.append(CGRect(x: x, y: 0, width: width(i), height: Self.height))
+            x += width(i) + Theme.Space.s
+        }
+        // Only one photo: the second shape closes up past the edge.
+        if to.count == 1 { to.append(CGRect(x: bounds.width + Theme.Radius.m, y: 0, width: 0, height: Self.height)) }
+        // From wherever the breathing had it, up to full.
+        let now = ghost.layer.presentation()?.opacity ?? 1
+        ghost.layer.removeAnimation(forKey: "breathe")
+        let up = CABasicAnimation(keyPath: "opacity")
+        up.fromValue = now
+        up.toValue = 1
+        up.duration = 0.15
+        ghost.layer.add(up, forKey: "up")
+        morphing = true
+        collection.alpha = 0
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
+            for (v, r) in zip(self.ghost.subviews, to) { v.frame = r }
+        }
+        UIView.animate(withDuration: 0.22, delay: 0.16, options: [.curveEaseInOut, .allowUserInteraction]) {
+            self.collection.alpha = 1
+            self.ghost.alpha = 0
+        } completion: { _ in
+            self.morphing = false
+            self.setNeedsLayout()
+        }
+    }
+    private var morphing = false
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) { onTap?(indexPath.item) }
 
     private final class Cell: UICollectionViewCell {
         let image = UIImageView()
         var task: Task<Void, Never>?
-        var width: CGFloat = 150 { didSet { widthConstraint.constant = width } }
-        private lazy var widthConstraint = contentView.widthAnchor.constraint(equalToConstant: width)
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -121,7 +179,6 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
             image.layer.cornerCurve = .continuous
             contentView.addSubview(image)
             image.pinEdges(to: contentView)
-            widthConstraint.isActive = true
         }
 
         required init?(coder: NSCoder) { fatalError() }
