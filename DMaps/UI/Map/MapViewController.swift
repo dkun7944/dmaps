@@ -127,6 +127,22 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             : (location.location?.coordinate ?? DemoPlaces.center)
         map.setRegion(MKCoordinateRegion(center: start, latitudinalMeters: 700, longitudinalMeters: 700), animated: false)
         #if DEBUG
+        // DMAPS_APPLE=<name>@<lat>,<lng>: opens Apple's place of that name around there, as a tap on it would.
+        if let spec = ProcessInfo.processInfo.environment["DMAPS_APPLE"]?.split(separator: "@"), spec.count == 2 {
+            let at = spec[1].split(separator: ",").compactMap { Double($0) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                Task {
+                    let req = MKLocalSearch.Request()
+                    req.naturalLanguageQuery = String(spec[0])
+                    req.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: at[0], longitude: at[1]), latitudinalMeters: 4000, longitudinalMeters: 4000)
+                    guard let item = try? await MKLocalSearch(request: req).start().mapItems.first, let self else { debugMark("DMAPS_APPLE: not found"); return }
+                    let c = item.placemark.coordinate
+                    debugMark("DMAPS_APPLE: \(item.name ?? "") \(c.latitude),\(c.longitude)")
+                    self.map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 500, longitudinalMeters: 500), animated: false)
+                    self.openApple(ApplePOI(key: "a:debug|\(item.name ?? "")", name: item.name ?? "", coordinate: c, category: item.pointOfInterestCategory))
+                }
+            }
+        }
         // DMAPS_TURN=degrees: the map starts turned, for screenshots.
         if let turn = ProcessInfo.processInfo.environment["DMAPS_TURN"].flatMap(Double.init) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [map] in
@@ -347,7 +363,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let stub = Place(id: "apple:" + a.key, name: a.name, latitude: a.coordinate.latitude, longitude: a.coordinate.longitude,
                          photos: [], reviews: [])
         let find = Task { [weak self] () -> Place? in
-            guard let best = await Self.google(for: a) else { return nil }
+            // Not on Google (a place that's new, say): then what Apple has for it.
+            guard let best = await Self.google(for: a) else { return await Self.apple(for: a, as: stub) }
             self?.placeLayer.keepEmoji(a.emoji, for: best.id)
             self?.hours.learn(best, for: a.key)
             return best
@@ -386,6 +403,33 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         if let p = pick(await ask(400, around: true), within: 250) { return p }
         if let first = close.first, far(first) < 15 { return first }
         return nil
+    }
+
+    /// What Apple itself has for one of its places, for when Google doesn't list it: its address,
+    /// phone and website, and what kind of place it is. (No rating, photos or hours: MapKit doesn't
+    /// give those.) Nil if Apple has none of them either.
+    private static func apple(for a: ApplePOI, as stub: Place) async -> Place? {
+        let request = MKLocalPointsOfInterestRequest(center: a.coordinate, radius: 80)
+        guard let items = try? await MKLocalSearch(request: request).start().mapItems else { return nil }
+        let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
+        func far(_ i: MKMapItem) -> Double { here.distance(from: CLLocation(latitude: i.placemark.coordinate.latitude, longitude: i.placemark.coordinate.longitude)) }
+        let same = items.filter { NameMatch.score(a.name, $0.name ?? "") >= NameMatch.enough }
+        guard let item = same.min(by: { far($0) < far($1) }) else { return nil }
+        var p = stub
+        let m = item.placemark
+        let street = [m.subThoroughfare, m.thoroughfare].compactMap { $0 }.joined(separator: " ")
+        let town = [m.locality, [m.administrativeArea, m.postalCode].compactMap { $0 }.joined(separator: " ")].compactMap { $0 }.filter { !$0.isEmpty }
+        let address = ([street] + town).filter { !$0.isEmpty }.joined(separator: ", ")
+        p.address = address.isEmpty ? nil : address
+        p.shortAddress = street.isEmpty ? nil : street
+        p.phone = item.phoneNumber
+        p.website = item.url
+        // "MKPOICategoryFoodMarket" → "Food Market".
+        if let raw = (item.pointOfInterestCategory ?? a.category)?.rawValue.replacingOccurrences(of: "MKPOICategory", with: "") {
+            p.category = raw.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
+        }
+        guard p.address != nil || p.phone != nil || p.website != nil else { return nil }
+        return p
     }
 
     /// Brings a selected place's pin (the balloon, and the name under it) clear of the sheet, the

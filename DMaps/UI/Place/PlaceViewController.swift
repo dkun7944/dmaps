@@ -286,6 +286,8 @@ final class PlaceViewController: UIViewController, SheetPage {
     }
 
     private func loadDetails() {
+        // One of Apple's places that Google doesn't have: there's nothing more to ask Google for.
+        guard !place.id.hasPrefix("apple:") else { return findLinks() }
         // Fetched before, and not long ago: it's all showing already.
         guard !DetailsCache.shared.isFresh(place.id) else { return findLinks() }
         let turn = self.turn
@@ -748,6 +750,7 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     /// Google's terms ask for attribution when their data shows on another map.
     private var footerText: String {
+        if place.id.hasPrefix("apple:") { return "Not on Google Maps. Address, phone and website from Apple Maps." }
         var text = PlacesAPI.isDemo ? "Sample data" : "Place data and photos from Google"
         if let author = place.photos.first?.author { text += " · Photo: \(author)" }
         return text
