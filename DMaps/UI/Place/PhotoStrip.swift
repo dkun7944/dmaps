@@ -23,6 +23,43 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
     private var shown: [Place.Photo] = []
     /// A new place: start over.
     func reset() { shown = []; collection.reloadData() }
+
+    /// The photos are on their way: shapes hold their place until they come.
+    var pending = false { didSet { layoutGhost(animated: window != nil) } }
+    private let ghost = UIView()
+
+    private func layoutGhost(animated: Bool) {
+        let on = pending && shown.isEmpty
+        if on, ghost.subviews.isEmpty {
+            ghost.isUserInteractionEnabled = false
+            for _ in 0..<2 {
+                let v = UIView()
+                v.backgroundColor = Theme.Color.wash
+                v.layer.cornerRadius = Theme.Radius.m
+                v.layer.cornerCurve = .continuous
+                ghost.addSubview(v)
+            }
+            addSubview(ghost)
+            ghost.alpha = 0
+        }
+        guard !ghost.subviews.isEmpty else { return }
+        if on { PlaceSkeleton.breathe(ghost.layer) }
+        UIView.animate(withDuration: animated ? 0.2 : 0, delay: 0, options: [.beginFromCurrentState]) { self.ghost.alpha = on ? 1 : 0 }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard ghost.subviews.count == 2 else { return }
+        ghost.frame = bounds
+        let g = Theme.Space.gutter, first: CGFloat = 266
+        ghost.subviews[0].frame = CGRect(x: g, y: 0, width: first, height: Self.height)
+        ghost.subviews[1].frame = CGRect(x: g + first + Theme.Space.s, y: 0, width: max(0, bounds.width - g - first - Theme.Space.s) + Theme.Radius.m, height: Self.height)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, pending, shown.isEmpty { PlaceSkeleton.breathe(ghost.layer) }
+    }
     static let height: CGFloat = 200
 
     private lazy var collection: UICollectionView = {
@@ -50,6 +87,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
         addSubview(collection)
         collection.pinEdges(to: self)
         heightAnchor.constraint(equalToConstant: Self.height).isActive = true
+        clipsToBounds = true
     }
 
     required init?(coder: NSCoder) { fatalError() }

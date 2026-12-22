@@ -275,16 +275,27 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
     }
 
     /// "★ 4.6 (1.2k) · $$ · Coffee shop", with the star in amber.
-    static func metaLine(_ p: Place) -> NSAttributedString {
+    /// `pending`: the place's details are on their way; small bars hold the place of what's missing
+    /// (`priced`: a price among them, for a place to eat or drink).
+    static func metaLine(_ p: Place, pending: Bool = false, priced: Bool = false) -> NSAttributedString {
         let s = NSMutableAttributedString()
         let base: [NSAttributedString.Key: Any] = [.font: Theme.Font.secondary, .foregroundColor: Theme.Color.textSecondary]
+        if p.ratingText == nil, pending { s.append(PlaceSkeleton.word(width: 72)) }
         if let r = p.ratingText {
             s.append(NSAttributedString(string: "★ ", attributes: [.font: Theme.Font.secondary, .foregroundColor: Theme.Color.labelPalette[2]]))
             s.append(NSAttributedString(string: r, attributes: base))
         }
+        if p.priceText == nil, pending, priced {
+            if s.length > 0 { s.append(NSAttributedString(string: " · ", attributes: base)) }
+            s.append(PlaceSkeleton.word(width: 44))
+        }
         for part in [p.priceText, p.category].compactMap({ $0 }) {
             if s.length > 0 { s.append(NSAttributedString(string: " · ", attributes: base)) }
             s.append(NSAttributedString(string: part, attributes: base))
+        }
+        if p.category == nil, pending {
+            if s.length > 0 { s.append(NSAttributedString(string: " · ", attributes: base)) }
+            s.append(PlaceSkeleton.word(width: 96))
         }
         return s
     }

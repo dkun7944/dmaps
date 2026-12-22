@@ -7,6 +7,10 @@ final class PlaceViewController: UIViewController, SheetPage {
     private weak var sheet: SheetController?
     private let scroll = UIScrollView()
     private var underBar: NSKeyValueObservation?
+    /// Shapes where the page's parts will be, while the place is being looked up.
+    private let skeleton = PlaceSkeleton()
+    /// The place's details (hours, price in dollars, reviews…) have been asked for and aren't in yet.
+    private var detailsPending = false
     private let stack = UIStackView()
     private var bar: TopBar!
     private var sheetBar: SheetBar!
@@ -91,6 +95,13 @@ final class PlaceViewController: UIViewController, SheetPage {
         details.axis = .vertical
         details.spacing = Theme.Space.xl
 
+        scroll.addSubview(skeleton)
+        skeleton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            skeleton.topAnchor.constraint(equalTo: stack.topAnchor),
+            skeleton.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor),
+            skeleton.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor),
+        ])
         stack.addArrangedSubview(inset(heading))
         stack.addArrangedSubview(actionScroll)
         stack.addArrangedSubview(photos)
@@ -174,6 +185,7 @@ final class PlaceViewController: UIViewController, SheetPage {
     func load(_ next: Place, finding: Task<Place?, Never>? = nil, title: String? = nil) {
         loadViewIfNeeded()
         turn += 1
+        detailsPending = false
         self.finding?.cancel()
         blank = false
         place = finding == nil ? DetailsCache.shared.full(next) : next
@@ -199,6 +211,7 @@ final class PlaceViewController: UIViewController, SheetPage {
     func show(_ next: Place, finding: Task<Place?, Never>? = nil, title: String? = nil) {
         loadViewIfNeeded()
         turn += 1
+        detailsPending = false
         self.finding?.cancel()
         // The picture is the render server's own: a transition on the layer, from what's on screen to
         // the new page with everything new still hidden. (A snapshot view asks the server for the
@@ -291,6 +304,15 @@ final class PlaceViewController: UIViewController, SheetPage {
         // Fetched before, and not long ago: it's all showing already.
         guard !DetailsCache.shared.isFresh(place.id) else { return findLinks() }
         let turn = self.turn
+        // What's missing gets its shapes until it comes (or turns out not to exist).
+        detailsPending = true
+        render()
+        /// The wait is over, with nothing new to show: the shapes go.
+        func settle() {
+            guard self.turn == turn, detailsPending else { return }
+            detailsPending = false
+            render(fading: true)
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -298,13 +320,16 @@ final class PlaceViewController: UIViewController, SheetPage {
                 DetailsCache.shared.store(full)
                 guard self.turn == turn else { return }
                 await self.stillness()
-                guard self.turn == turn, full != self.place else { return }
+                guard self.turn == turn else { return }
+                guard full != self.place else { return settle() }
+                self.detailsPending = false
                 self.place = full
                 Favorites.shared.refresh(full)
                 self.render(fading: true)
                 self.findLinks()
             } catch {
                 // The search already gave the essentials; details are a bonus.
+                settle()
             }
         }
     }
@@ -344,10 +369,20 @@ final class PlaceViewController: UIViewController, SheetPage {
     private func render(fading: Bool = false) {
         name.text = tappedName ?? place.name
         bar.title = name.text
-        meta.attributedText = PlaceCell.metaLine(place)
+        // A place to eat or drink whose price hasn't come: a bar holds the place of it.
+        let kinds = ([place.primaryType ?? ""] + (place.types ?? [])).joined(separator: " ")
+        let priced = ["restaurant", "bar", "cafe", "coffee", "bakery", "food", "pub"].contains { kinds.contains($0) }
+        let line = PlaceCell.metaLine(place, pending: detailsPending, priced: priced)
+        if fading, lookup == .none, let old = meta.attributedText, old.length > 0, !old.isEqual(to: line) {
+            UIView.transition(with: meta, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.meta.attributedText = line }
+        } else {
+            meta.attributedText = line
+        }
         status.attributedText = PlaceCell.statusLine(place, walk: sheet?.mapController?.walkText(to: place))
         photos.photos = place.photos
-        photos.isHidden = place.photos.isEmpty
+        // On their way: the strip keeps its room, with shapes in it.
+        photos.pending = detailsPending && place.photos.isEmpty && lookup == .none
+        photos.isHidden = place.photos.isEmpty && !photos.pending
 
         if lookup != .none {
             actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -356,12 +391,16 @@ final class PlaceViewController: UIViewController, SheetPage {
             func note(_ text: String) -> NSAttributedString {
                 NSAttributedString(string: text, attributes: [.font: Theme.Font.secondary, .foregroundColor: Theme.Color.textTertiary])
             }
-            meta.attributedText = nil
-            status.attributedText = note(lookup == .pending ? "Looking it up…" : "No details for this place on Google Maps")
+            // Being looked up: the shapes of what's to come, with the two lines keeping their room.
+            // Not found: only then the words.
+            meta.attributedText = lookup == .pending ? note(" ") : nil
+            status.attributedText = note(lookup == .pending ? " " : "No details for this place on Google Maps")
             if lookup == .missing { actions.addArrangedSubview(directionsButton()) }
             clearDetails()
+            if lookup == .pending { skeleton.show(animated: view.window != nil) } else { skeleton.hide(animated: true) }
             return
         }
+        skeleton.hide(animated: view.window != nil)
         // The buttons: each is made once and kept (by what it does), so one that's showing never
         // blinks when the rest of the page is filled in.
         var wanted: [(id: String, make: () -> UIButton)] = [("directions", { [unowned self] in self.directionsButton() })]
@@ -529,6 +568,10 @@ final class PlaceViewController: UIViewController, SheetPage {
         var kinds: [(name: String, lines: [String])] = []
         if let hours = place.weekdayHours, !hours.isEmpty { kinds.append(("Open", hours)) }
         for other in place.otherHours ?? [] { kinds.append((other.kind, other.lines)) }
+        if kinds.isEmpty, detailsPending {
+            // On their way: a table's worth of room, so little moves when they come.
+            wanted.append(("hours:pending", { [unowned self] in self.section("Hours", PlaceSkeleton.hours()) }))
+        }
         if !kinds.isEmpty {
             let special = place.weekdayHours?.isEmpty == false ? place.specialDays ?? [] : []
             let key = "hours:" + kinds.map { $0.name + $0.lines.joined(separator: "\n") }.joined(separator: "|") + special.joined()
