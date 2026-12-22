@@ -119,6 +119,10 @@ final class HoursStore {
     /// The Google place one of Apple's was found to be, the last time it was opened.
     func known(_ appleKey: String) -> Place? { pinned[appleKey] }
 
+    /// The Google place that one of Apple's is, as far as what's been fetched for its square can
+    /// say: no request is made.
+    func guess(_ a: ApplePOI) -> Place? { match(a) }
+
     // MARK: Answering
 
     /// Closed right now, as far as is known (false when nothing is known about it).
@@ -150,19 +154,22 @@ final class HoursStore {
     private func match(_ a: ApplePOI) -> Place? {
         if let m = matches[a.key] { return m }
         if let p = pinned[a.key] { matches[a.key] = .some(p); return p }
-        let home = tile(a.mapPoint), name = PlaceLayer.nameKey(a.name)
+        let home = tile(a.mapPoint)
         let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
-        var best: (Place, Double)?
+        // The best name close by; of two as good, the nearer.
+        var best: (place: Place, score: Double, far: Double)?
         for dx in -1...1 { for dy in -1...1 {
             for p in cells[Tile(z: home.z, x: home.x + dx, y: home.y + dy)] ?? [] {
                 let d = here.distance(from: CLLocation(latitude: p.latitude, longitude: p.longitude))
-                guard d < 60, d < best?.1 ?? .infinity else { continue }
-                let n = PlaceLayer.nameKey(p.name)
-                if n == name || n.hasPrefix(name) || name.hasPrefix(n) { best = (p, d) }
+                guard d < 80 else { continue }
+                let s = NameMatch.score(a.name, p.name)
+                guard s >= NameMatch.enough else { continue }
+                if let b = best, (b.score, -b.far) >= (s, -d) { continue }
+                best = (p, s, d)
             }
         } }
-        matches[a.key] = .some(best?.0)
-        return best?.0
+        matches[a.key] = .some(best?.place)
+        return best?.place
     }
 
     // MARK: Disk

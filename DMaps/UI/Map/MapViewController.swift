@@ -335,7 +335,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         if placeLayer.selectedKey == a.key, s.nav.topViewController is PlaceViewController { return }
         placeLayer.select(.apple(a))
         // Opened before: it's known which Google place this is, so the page opens whole, at once.
-        if let known = hours.known(a.key) {
+        // Or it's among Google's places already fetched for this part of the map: the same, with no request.
+        let already = hours.known(a.key) ?? hours.guess(a)
+        if let known = already {
+            hours.learn(known, for: a.key)
             placeLayer.keepEmoji(a.emoji, for: known.id)
             s.openPlace(known, title: a.name, fromMap: true)
             keepVisible(a.coordinate, centered: true)
@@ -344,18 +347,45 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let stub = Place(id: "apple:" + a.key, name: a.name, latitude: a.coordinate.latitude, longitude: a.coordinate.longitude,
                          photos: [], reviews: [])
         let find = Task { [weak self] () -> Place? in
-            let region = MKCoordinateRegion(center: a.coordinate, latitudinalMeters: 120, longitudinalMeters: 120)
-            let found = (try? await PlacesAPI.search(a.name, in: region)) ?? []
-            let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
-            func far(_ p: Place) -> Double { here.distance(from: CLLocation(latitude: p.latitude, longitude: p.longitude)) }
-            // The nearest match, if it's really here (a chain's other branch down the street isn't it).
-            guard let best = found.min(by: { far($0) < far($1) }), far(best) < 250 else { return nil }
+            guard let best = await Self.google(for: a) else { return nil }
             self?.placeLayer.keepEmoji(a.emoji, for: best.id)
             self?.hours.learn(best, for: a.key)
             return best
         }
         s.openPlace(stub, finding: find, fromMap: true)
         keepVisible(a.coordinate, centered: true)
+    }
+
+    /// The Google place that one of Apple's is, asked for by name.
+    ///
+    /// First among what Google has within a few doors of Apple's spot. Then, as Google puts some
+    /// places further off than that, among what it has by that name around there. In both the name
+    /// has to be the place's (see NameMatch): the nearest thing of any name was often the shop next
+    /// door. Failing that, the first answer if it's on the very spot (the two sometimes call a
+    /// place by quite different names).
+    /// A request that fails is made once more: a failure isn't "Google doesn't have it".
+    private static func google(for a: ApplePOI) async -> Place? {
+        let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
+        func far(_ p: Place) -> Double { here.distance(from: CLLocation(latitude: p.latitude, longitude: p.longitude)) }
+        func ask(_ meters: Double, around: Bool) async -> [Place] {
+            let region = MKCoordinateRegion(center: a.coordinate, latitudinalMeters: meters, longitudinalMeters: meters)
+            for attempt in 0..<2 {
+                if let found = try? await PlacesAPI.search(a.name, in: region, around: around) { return found }
+                if Task.isCancelled { return [] }
+                if attempt == 0 { try? await Task.sleep(for: .milliseconds(500)) }
+            }
+            return []
+        }
+        func pick(_ found: [Place], within: Double) -> Place? {
+            found.filter { far($0) < within && NameMatch.score(a.name, $0.name) >= NameMatch.enough }
+                .max { (NameMatch.score(a.name, $0.name), -far($0)) < (NameMatch.score(a.name, $1.name), -far($1)) }
+        }
+        let close = await ask(160, around: false)
+        if let p = pick(close, within: 250) { return p }
+        if Task.isCancelled { return nil }
+        if let p = pick(await ask(400, around: true), within: 250) { return p }
+        if let first = close.first, far(first) < 15 { return first }
+        return nil
     }
 
     /// Brings a selected place's pin (the balloon, and the name under it) clear of the sheet, the

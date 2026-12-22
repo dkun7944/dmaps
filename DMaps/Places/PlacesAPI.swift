@@ -39,17 +39,21 @@ enum PlacesAPI {
     ]
 
     /// Searches inside `region` only: results never come from outside what's on screen.
-    static func search(_ query: String, in region: MKCoordinateRegion) async throws -> [Place] {
+    /// `around`: instead, results near the region's middle first, from as far as Google likes (it
+    /// places some things a little way from where Apple does).
+    static func search(_ query: String, in region: MKCoordinateRegion, around: Bool = false) async throws -> [Place] {
         if isDemo { return DemoPlaces.search(query, in: region) }
         let c = region.center, s = region.span
-        let body: [String: Any] = [
-            "textQuery": query,
-            "pageSize": 20,
-            "locationRestriction": ["rectangle": [
+        var body: [String: Any] = ["textQuery": query, "pageSize": 20]
+        if around {
+            body["locationBias"] = ["circle": ["center": ["latitude": c.latitude, "longitude": c.longitude],
+                                               "radius": s.latitudeDelta * 111_000 / 2]]
+        } else {
+            body["locationRestriction"] = ["rectangle": [
                 "low": ["latitude": c.latitude - s.latitudeDelta / 2, "longitude": c.longitude - s.longitudeDelta / 2],
                 "high": ["latitude": c.latitude + s.latitudeDelta / 2, "longitude": c.longitude + s.longitudeDelta / 2],
-            ]],
-        ]
+            ]]
+        }
         var req = request("https://places.googleapis.com/v1/places:searchText",
                           fields: searchFields.map { "places.\($0)" })
         req.httpMethod = "POST"
