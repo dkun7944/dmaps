@@ -154,7 +154,8 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
         UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
             for (v, r) in zip(self.ghost.subviews, to) { v.frame = r }
         }
-        UIView.animate(withDuration: 0.22, delay: 0.16, options: [.curveEaseInOut, .allowUserInteraction]) {
+        // At the same time, not after: the photos come up as the shapes take their sizes.
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
             self.collection.alpha = 1
             self.ghost.alpha = 0
         } completion: { _ in
