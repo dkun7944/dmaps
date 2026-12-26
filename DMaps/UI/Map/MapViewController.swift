@@ -185,7 +185,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
         setUpSearchAreaButton()
         #if DEBUG
-        if ProcessInfo.processInfo.environment["DMAPS_TUNER"] != nil { DispatchQueue.main.async { self.showTuner() } }
         // For UI tests: the middle of the map as something to pinch (a pinch on the whole screen
         // starts with a finger on the search bar). Touches go through it.
         let pinchArea = UIView()
@@ -832,28 +831,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 self?.style = s
                 self?.applyStyle()
             }
-        }), MenuSection([MenuEntry(title: "Map colors", symbol: "slider.horizontal.3") { [weak self] in self?.showTuner() }])]
-    }
-
-    private var tuner: MapTuner?
-    /// The sliders for the dark map's colors, at the top of the map beside the buttons.
-    private func showTuner() {
-        guard tuner == nil else { return }
-        let t = MapTuner(tint: tint)
-        t.onClose = { [weak self] in
-            guard let self, let t = self.tuner else { return }
-            self.tuner = nil
-            Chrome.ease({ t.alpha = 0 }) { t.removeFromSuperview() }
-        }
-        t.alpha = 0
-        view.addSubview(t)
-        NSLayoutConstraint.activate([
-            t.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
-            t.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Theme.Space.m),
-            t.trailingAnchor.constraint(equalTo: controls.leadingAnchor, constant: -Theme.Space.s),
-        ])
-        tuner = t
-        Chrome.ease { t.alpha = 1 }
+        })]
     }
 
     private func applyStyle() {
