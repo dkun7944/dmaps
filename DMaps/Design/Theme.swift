@@ -114,7 +114,7 @@ enum Theme {
         static let xxl: CGFloat = 28
         static let xxxl: CGFloat = 40
         /// Horizontal page margin.
-        static let gutter: CGFloat = 20
+        static let gutter: CGFloat = 16
     }
 
     enum Size {
