@@ -154,6 +154,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     }
 
     func setDetent(_ d: Detent) { move(to: d, velocity: 0) }
+    /// Down to the bar, carrying on at the speed of the swipe that sent it.
+    func drop(velocity: CGFloat) { move(to: .peek, velocity: velocity) }
 
     func dismiss(animated: Bool) {
         guard let host = map?.view else { return }
@@ -213,6 +215,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             rise { self.nav.pushViewController(vc, animated: false) }
         } else {
             nav.pushViewController(vc, animated: true)
+            // Picked from a list at full height: down to half, so the place shows on the map too.
+            if detent == .large, !fromMap { setDetent(.medium) }
         }
     }
 
@@ -594,9 +598,22 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             // Let go while the list was the one moving: the sheet stays at the stop it's at.
             let v = sheetLed ? g.velocity(in: host).y : 0
             let projected = topConstraint.constant + v * 0.18
-            let target = Detent.allCases.min { abs(top(for: $0) - projected) < abs(top(for: $1) - projected) } ?? .medium
+            // On the search screen with nothing searched, or while typing, there's no half way:
+            // up is full (and typing), down is the bar (and the search closed).
+            let entering = nav.topViewController === home && home.entering
+            var target = Detent.allCases.min { abs(top(for: $0) - projected) < abs(top(for: $1) - projected) } ?? .medium
+            if entering {
+                // A quarter of the way is enough to go to the other end: a swipe, not a haul.
+                let full = top(for: .large), bar = top(for: .peek), part = (bar - full) * 0.25
+                target = detent == .large ? (projected - full > part ? .peek : .large) : (bar - projected > part ? .large : .peek)
+            }
+            if entering, target == .peek, home.hasSearch || home.field.isFirstResponder {
+                home.closeSearch(velocity: v)
+                return
+            }
             // Down to the bar keeps what's showing: the search stays in the bar, a page shows its header.
             move(to: target, velocity: v)
+            if entering, target == .large, !home.field.isFirstResponder { home.focus() }
         default: break
         }
     }

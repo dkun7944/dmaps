@@ -301,8 +301,22 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         }
     }
 
+    /// The search is being typed, or nothing's been searched: the sheet is then either the bar or
+    /// full height, never half way (half is for looking at results with the map).
+    var entering: Bool { !hasSearch || field.isFirstResponder }
+
+    /// The full sheet was swiped down while typing: the search closes, as the X does.
+    func closeSearch(velocity: CGFloat) { cancelTyping(velocity: velocity) }
+
+    /// The sheet was pulled up to full from the bar: the same as a tap on the bar.
+    func focus() {
+        opener.isHidden = true
+        setCancelShown(true)
+        field.becomeFirstResponder()
+    }
+
     /// The X: clears what's typed and any results, and the sheet drops back to the bar.
-    private func cancelTyping() {
+    private func cancelTyping(velocity: CGFloat = 0) {
         field.text = nil
         searchState = nil
         searchedQuery = nil
@@ -312,7 +326,7 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         field.resignFirstResponder()
         setCancelShown(false)
         sheet?.onReturnHome?()
-        sheet?.setDetent(.peek)
+        sheet?.drop(velocity: velocity)
     }
 
     /// A place opened from the results was closed with its X: the search goes with it.

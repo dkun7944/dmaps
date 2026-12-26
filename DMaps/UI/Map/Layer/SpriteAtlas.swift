@@ -139,7 +139,8 @@ enum Sprites {
     static let balloonTip: CGFloat = 12
     static let labelFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
     static let labelWidth: CGFloat = 110
-    private static let shadowPad: CGFloat = 4
+    /// Room around a pin for its shadow: a soft one, the same on every side.
+    private static let shadowPad: CGFloat = 8
 
     /// Our pin: top-lit neutral gradient, 2pt ring (white on the light map, deep navy on the dark one).
     /// `closed`: solid still, but in colors most of the way to the map's own, with the emoji faint: it
@@ -147,10 +148,10 @@ enum Sprites {
     static func chip(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool = false, star: Bool = false) -> SpriteAtlas.Entry? {
         let warm = warm && closed
         let d = chipSize, pad = shadowPad, side = d + pad * 2
-        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)8", size: CGSize(width: side, height: side),
+        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)9", size: CGSize(width: side, height: side),
                             anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
             let outer = CGRect(x: pad, y: pad, width: d, height: d)
-            ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 3, color: UIColor(white: 0, alpha: (dark ? 0.45 : 0.3) * (closed ? 0.4 : 1)).cgColor)
+            ctx.setShadow(offset: .zero, blur: 7, color: UIColor(white: 0, alpha: (dark ? 0.5 : 0.26) * (closed ? 0.4 : 1)).cgColor)
             ctx.setFillColor(ring(dark, closed, warm).cgColor)
             ctx.fillEllipse(in: outer)
             ctx.setShadow(offset: .zero, blur: 0, color: nil)
@@ -163,18 +164,18 @@ enum Sprites {
         }
     }
 
-    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)8") }
+    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)9") }
 
     /// Selected: Apple's balloon shape in the same neutral gradient and ring, tip on the place.
     static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> SpriteAtlas.Entry? {
         let warm = warm && closed
-        let h = balloonHead, tip = balloonTip, pad: CGFloat = 6
+        let h = balloonHead, tip = balloonTip, pad: CGFloat = 12
         let size = CGSize(width: h + pad * 2, height: h + tip + pad * 2)
-        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)8", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
+        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)9", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
             ctx.translateBy(x: pad, y: pad)
             let path = balloonPath(head: h, tip: tip)
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 6, color: UIColor(white: 0, alpha: closed ? 0.15 : 0.35).cgColor)
+            ctx.setShadow(offset: .zero, blur: 10, color: UIColor(white: 0, alpha: closed ? 0.15 : (dark ? 0.45 : 0.28)).cgColor)
             ctx.addPath(path)
             ctx.setFillColor(ring(dark, closed, warm).cgColor)
             ctx.fillPath()
@@ -207,7 +208,7 @@ enum Sprites {
         let d = meDot, pad: CGFloat = 5, side = d + pad * 2
         return atlas.sprite("me", size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
             let outer = CGRect(x: pad, y: pad, width: d, height: d)
-            ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 4, color: UIColor(white: 0, alpha: 0.35).cgColor)
+            ctx.setShadow(offset: .zero, blur: 4.5, color: UIColor(white: 0, alpha: 0.35).cgColor)
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fillEllipse(in: outer)
             ctx.setShadow(offset: .zero, blur: 0, color: nil)

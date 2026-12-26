@@ -168,6 +168,53 @@ final class FlowUITests: XCTestCase {
         pause(2.0)
     }
 
+    /// The sheet's stops: no half way without a search; a swipe down on the full sheet closes the
+    /// search; a place picked from the results at full height opens at half.
+    func testSheetStops() {
+        launch(["DMAPS_SAVED": "0"])
+        let h = app.windows.firstMatch.frame.height
+        let field = app.textFields.firstMatch
+        // Pulled up part of the way and let go: it isn't left at half.
+        at(0.5, 0.955).press(forDuration: 0.05, thenDragTo: at(0.5, 0.55), withVelocity: XCUIGestureVelocity(300), thenHoldForDuration: 0.5)
+        pause(1.5)
+        let y = field.frame.midY
+        XCTAssert(y > h * 0.85 || y < h * 0.2, "left half way with no search: field at \(y / h)")
+        // Pulled all the way: full, and typing.
+        if y > h * 0.85 {
+            at(0.5, 0.955).press(forDuration: 0.05, thenDragTo: at(0.5, 0.2), withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.3)
+            pause(1.5)
+        }
+        XCTAssert(field.frame.midY < h * 0.2, "not full")
+        XCTAssert(app.keyboards.count > 0, "no keyboard at full")
+        // Swiped down: back to the bar, search closed.
+        at(0.5, 0.2).press(forDuration: 0.05, thenDragTo: at(0.5, 0.5), withVelocity: XCUIGestureVelocity(900), thenHoldForDuration: 0)
+        pause(1.8)
+        XCTAssert(field.frame.midY > h * 0.85, "swipe down didn't close: field at \(field.frame.midY / h)")
+        XCTAssertEqual(app.keyboards.count, 0)
+        // A search: results at half. Up to full, pick one: the place opens at half.
+        at(0.5, 0.955).tap(); pause(1.2)
+        app.typeText("ramen\n"); pause(3.0)
+        XCTAssert(abs(field.frame.midY / h - 0.5) < 0.15, "results not at half: \(field.frame.midY / h)")
+        at(0.5, 0.8).press(forDuration: 0.05, thenDragTo: at(0.5, 0.3), withVelocity: XCUIGestureVelocity(1200), thenHoldForDuration: 0)
+        pause(1.5)
+        XCTAssert(field.frame.midY < h * 0.2, "results not at full")
+        at(0.4, 0.22).tap(); pause(2.0)
+        let directions = app.buttons["Directions"].firstMatch
+        XCTAssert(directions.exists, "no place page")
+        XCTAssert(directions.frame.midY > h * 0.45, "place not at half: \(directions.frame.midY / h)")
+    }
+
+    /// Taps the pin named in DMAPS_TAP (for looking at one place's page as a tap opens it).
+    func testTapNamed() {
+        guard let name = ProcessInfo.processInfo.environment["DMAPS_TAP"] else { return }
+        launch(["DMAPS_SAVED": "0"])
+        pause(4)
+        let pin = app.buttons.matching(NSPredicate(format: "identifier == 'pin' AND label BEGINSWITH %@", name)).firstMatch
+        XCTAssert(pin.waitForExistence(timeout: 8), "no pin named \(name)")
+        pin.tap()
+        pause(6)
+    }
+
     /// How long the search bar takes to react to a tap: at the bottom of the screen, and half way up.
     func testBarLatency() {
         launch(["DMAPS_SAVED": "1"])

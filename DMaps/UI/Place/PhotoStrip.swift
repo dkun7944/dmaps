@@ -18,7 +18,8 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
                     collection.insertItems(at: (start..<shown.count).map { IndexPath(item: $0, section: 0) })
                 }
             } else if shown.isEmpty || newValue.count < shown.count {
-                let fromShapes = shown.isEmpty && !newValue.isEmpty && ghost.alpha > 0.01 && window != nil
+                // (Only if the shapes are really there: a strip that never waited has none.)
+                let fromShapes = shown.isEmpty && !newValue.isEmpty && ghost.superview != nil && ghost.subviews.count == 2 && ghost.alpha > 0.01 && window != nil
                 shown = newValue
                 UIView.performWithoutAnimation {
                     collection.reloadData()
@@ -190,6 +191,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
         up.duration = 0.15
         ghost.layer.add(up, forKey: "up")
 
+        let turn = arrival
         var pictures: [UIImageView] = []
         for (i, shape) in ghost.subviews.enumerated() where i < shown.count {
             shape.clipsToBounds = true
@@ -212,7 +214,8 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
             for v in pictures { v.alpha = 1 }
             for (i, c) in cells where i >= 2 { c.contentView.alpha = 1 }
         } completion: { _ in
-            guard self.morphing, pictures.first?.superview != nil else { return }
+            // Always, unless a newer place has taken the strip over since (see `reset`).
+            guard self.morphing, self.arrival == turn else { return }
             self.endMorph()
         }
     }
