@@ -60,7 +60,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     static let inset: CGFloat = 8
     /// Collapsed, the search bar is a short pill this wide, centered; it widens to the full sheet as the
     /// sheet opens.
-    static let collapsedWidth: CGFloat = 200
+    static let collapsedWidth: CGFloat = 148
     private var collapsedSide: CGFloat {
         wide ? Self.inset : max(Self.inset, ((map?.view.bounds.width ?? 402) - Self.collapsedWidth) / 2)
     }
