@@ -230,7 +230,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             do {
                 // Google's, and with them the places only Apple has.
                 async let apple = PlacesAPI.isDemo ? [] : ApplePlaces.search(q, in: region)
-                let google = try await PlacesAPI.search(q, in: region)
+                // And the same search not held to what's on screen: a place asked for by name
+                // ("equinox orchard st") is wanted wherever the map happens to be.
+                async let wide = PlacesAPI.isDemo ? nil : try? PlacesAPI.search(q, in: region, around: true)
+                let inView = try await PlacesAPI.search(q, in: region)
+                let google = Self.withNamed(inView, from: await wide ?? [], for: q)
                 let places = ApplePlaces.merged(google, with: await apple, for: q)
                 guard !Task.isCancelled, let self else { return }
                 // The top rows' photos start loading before the rows are even laid out.
@@ -243,6 +247,18 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 sheet.home.showSearch(.failed(error.localizedDescription))
             }
         }
+    }
+
+    /// What's on screen, led by any place elsewhere whose name fits what was typed better than
+    /// anything on screen does. Nothing on screen at all: whatever's nearest.
+    private static func withNamed(_ inView: [Place], from wide: [Place], for q: String) -> [Place] {
+        if inView.isEmpty { return wide }
+        guard q.split(separator: " ").count >= 2 else { return inView }
+        let best = inView.map { NameMatch.score(q, $0.name) }.max() ?? 0
+        let named = wide.filter { w in
+            NameMatch.score(q, w.name) >= 0.8 && NameMatch.score(q, w.name) > best && !inView.contains { $0.id == w.id }
+        }
+        return named + inView
     }
 
     /// The search key on results already showing for that query: no new request, just commit.
