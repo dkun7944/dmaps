@@ -33,8 +33,8 @@ final class PlaceSkeleton: UIView {
         // The photos: the first, and the start of the next.
         y += Theme.Size.control + Theme.Space.xl
         let photosTop = y
-        add(Theme.Radius.m) { _ in CGRect(x: g, y: photosTop, width: 266, height: PhotoStrip.height) }
-        add(Theme.Radius.m) { w in CGRect(x: g + 266 + Theme.Space.s, y: photosTop, width: max(0, w - g - 266 - Theme.Space.s) + Theme.Radius.m, height: PhotoStrip.height) }
+        add(Theme.Radius.m) { _ in CGRect(x: g, y: photosTop, width: 332, height: PhotoStrip.height) }
+        add(Theme.Radius.m) { w in CGRect(x: g + 332 + Theme.Space.s, y: photosTop, width: max(0, w - g - 332 - Theme.Space.s) + Theme.Radius.m, height: PhotoStrip.height) }
         // The hours: their heading and the table.
         y += PhotoStrip.height + Theme.Space.xl
         let hoursTop = y

@@ -216,10 +216,27 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         opener.isHidden = false
         sheet?.typing = false
         // (After whatever ended it has run: a search being sent, the X, a place opening.)
-        DispatchQueue.main.async { [weak self] in self?.sheet?.typingEnded() }
+        DispatchQueue.main.async { [weak self] in
+            self?.sheet?.typingEnded()
+            self?.settleList()
+        }
+        // And again once the keyboard has gone and the list has its full height.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.settleList() }
         // With results up, the X stays: it clears the search.
         setCancelShown(hasSearch)
         rebuild()
+    }
+
+    /// The list back at its top if it was left short of it: with the keyboard up the list has next
+    /// to no height, and when the keyboard went its first row was left lower than it belongs until
+    /// the list was next touched.
+    private func settleList() {
+        guard !table.isTracking, !table.isDecelerating else { return }
+        view.layoutIfNeeded()
+        let top = -table.adjustedContentInset.top
+        if table.contentOffset.y < top - 0.5 || table.contentOffset.y < top + 40 {
+            table.setContentOffset(CGPoint(x: 0, y: top), animated: false)
+        }
     }
 
     func showSearch(_ s: SearchState) {

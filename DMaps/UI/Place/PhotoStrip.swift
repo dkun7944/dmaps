@@ -82,7 +82,7 @@ final class PhotoStrip: UIView, UICollectionViewDataSource, UICollectionViewDele
         super.didMoveToWindow()
         if window != nil, pending, shown.isEmpty { PlaceSkeleton.breathe(ghost.layer) }
     }
-    static let height: CGFloat = 200
+    static let height: CGFloat = 250
 
     /// Every tile's size is known before it's laid out (from the photo's own shape). With sizes
     /// that were first guessed and then measured, each tile came in at the guess and jumped.

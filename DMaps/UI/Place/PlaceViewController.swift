@@ -942,73 +942,114 @@ final class PlaceViewController: UIViewController, SheetPage {
 }
 
 /// The directions button: the way of going's symbol and how long it takes. Until the time is known
-/// a bar stands where it will be, and the button is already the width it will most likely have.
+/// a bar stands where it will be, and the button is already the width a short time gives it.
+///
+/// The symbol and the words are views of its own, not the button configuration's: changing a
+/// configuration's title drew its image out of place for a few frames.
 final class DirectionsButton: UIButton {
+    private let icon = UIImageView()
+    private let words = UILabel.make(Theme.Font.bodyStrong, .white)
     private let bar = UIView()
+    private let fill = UIView()
+    /// Counts the changes, so a bar due to come up for an earlier wait doesn't.
+    private var wait = 0
     private var symbol = ""
     private var text: String?
-    /// Stands in for the time, to keep its room: about as wide as "12 min".
-    private static let blank = String(repeating: "\u{2007}", count: 4)
 
     convenience init(action: @escaping () -> Void) {
         var c = UIButton.Configuration.filled()
-        c.imagePadding = 7
         c.baseBackgroundColor = Theme.Color.accent
-        c.baseForegroundColor = .white
         c.cornerStyle = .capsule
-        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 20)
-        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = Theme.Font.bodyStrong; return a }
-        c.title = Self.blank
         self.init(configuration: c, primaryAction: UIAction { _ in Haptics.tap(); action() })
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: Theme.Size.control).isActive = true
-        // The width of a short time ("6 min"), so the button doesn't change size when one comes.
-        widthAnchor.constraint(greaterThanOrEqualToConstant: 104).isActive = true
-        bar.backgroundColor = UIColor(white: 1, alpha: 0.45)
-        bar.layer.cornerRadius = 4
+        icon.tintColor = .white
+        icon.contentMode = .center
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        words.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [icon, words])
+        row.spacing = 7
+        row.alignment = .center
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        // The bar's own alpha is for coming and going; what breathes is the fill inside it. (Both on
+        // one layer fought: it went on pulsing while it faded, then blinked off.)
+        fill.backgroundColor = UIColor(white: 1, alpha: 0.45)
+        fill.layer.cornerRadius = 4
+        fill.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        bar.addSubview(fill)
         bar.isUserInteractionEnabled = false
         bar.alpha = 0
+        bar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bar)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard let t = titleLabel, text == nil || bar.alpha > 0 else { return }
-        // Where the time's text will sit, the height of its small letters.
-        let h: CGFloat = 11
-        bar.frame = CGRect(x: t.frame.minX, y: bounds.midY - h / 2, width: max(0, t.frame.width), height: h)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: Theme.Size.control),
+            // The width of a short time ("6 min"), so the button doesn't change size when one comes.
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 104),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            bar.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7),
+            bar.centerYAnchor.constraint(equalTo: centerYAnchor),
+            bar.widthAnchor.constraint(equalToConstant: 42),
+            bar.heightAnchor.constraint(equalToConstant: 11),
+        ])
     }
 
     /// `text` nil: not known yet. `layout`: lays out whatever the button stands in, inside an
     /// animation, for when it gets wider or narrower.
     func show(symbol: String, text: String?, animated: Bool, layout: @escaping () -> Void) {
-        guard symbol != self.symbol || text != self.text || configuration?.image == nil else { return }
-        let loaded = self.text == nil && text != nil
+        guard symbol != self.symbol || text != self.text else { return }
+        let had = self.text
+        if symbol != self.symbol {
+            icon.image = Theme.symbol(symbol, size: 15, weight: .semibold)
+            if animated, !self.symbol.isEmpty {
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.18
+                icon.layer.add(fade, forKey: "swap")
+            }
+        }
         self.symbol = symbol
         self.text = text
-        let change = {
-            self.configuration?.image = Theme.symbol(symbol, size: 15, weight: .semibold)
-            self.configuration?.title = text ?? Self.blank
-        }
-        if text == nil {
-            UIView.performWithoutAnimation { change(); self.layoutIfNeeded() }
-            bar.layer.removeAllAnimations()
-            bar.alpha = 1
-            PlaceSkeleton.breathe(bar.layer)
-            setNeedsLayout()
+        wait += 1
+        let turn = wait
+        words.layer.removeAllAnimations()
+        guard let text else {
+            // Waiting: the words go, and their room stays.
+            UIView.performWithoutAnimation {
+                words.text = nil
+                bar.layer.removeAllAnimations()
+                bar.alpha = 0
+            }
+            if animated, had != nil { UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.allowUserInteraction], animations: layout) }
+            // The time is usually in within a moment: the bar comes up only if it isn't, rather than
+            // flashing on and off every time a place is opened.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.wait == turn, self.text == nil else { return }
+                PlaceSkeleton.breathe(self.fill.layer)
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.bar.alpha = 1 }
+            }
             return
+        }
+        let barShowing = bar.alpha > 0.01
+        UIView.performWithoutAnimation {
+            words.text = text
+            words.alpha = 1
         }
         guard animated else {
-            change()
             bar.layer.removeAllAnimations()
             bar.alpha = 0
+            fill.layer.removeAnimation(forKey: "breathe")
             return
         }
-        // The time comes up through the bar as the bar goes, and the button takes its width.
-        UIView.transition(with: self, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
-        UIView.animate(withDuration: loaded ? 0.16 : 0, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.bar.alpha = 0 } completion: { _ in
-            self.bar.layer.removeAnimation(forKey: "breathe")
+        // The bar goes and the time comes up where it was; the button takes its width.
+        UIView.animate(withDuration: barShowing ? 0.15 : 0, delay: 0, options: [.curveEaseIn, .allowUserInteraction, .beginFromCurrentState]) { self.bar.alpha = 0 } completion: { _ in
+            if self.wait == turn { self.fill.layer.removeAnimation(forKey: "breathe") }
         }
+        words.alpha = 0
+        UIView.animate(withDuration: 0.22, delay: barShowing ? 0.08 : 0, options: [.curveEaseOut, .allowUserInteraction]) { self.words.alpha = 1 }
         UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.allowUserInteraction], animations: layout)
     }
 }
