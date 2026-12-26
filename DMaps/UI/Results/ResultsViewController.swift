@@ -282,7 +282,8 @@ final class PlaceCell: UITableViewCell, UIScrollViewDelegate {
         let base: [NSAttributedString.Key: Any] = [.font: Theme.Font.secondary, .foregroundColor: Theme.Color.textSecondary]
         if p.ratingText == nil, pending { s.append(PlaceSkeleton.word(width: 72)) }
         if let r = p.ratingText {
-            s.append(NSAttributedString(string: "★ ", attributes: [.font: Theme.Font.secondary, .foregroundColor: Theme.Color.star]))
+            s.append(Theme.stars(1, font: Theme.Font.secondary, color: Theme.Color.star))
+            s.append(NSAttributedString(string: " ", attributes: base))
             s.append(NSAttributedString(string: r, attributes: base))
         }
         if p.priceText == nil, pending, priced {

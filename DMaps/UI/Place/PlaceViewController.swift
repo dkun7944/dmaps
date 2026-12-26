@@ -933,8 +933,7 @@ final class PlaceViewController: UIViewController, SheetPage {
         s.axis = .vertical
         s.spacing = Theme.Space.s
         for r in place.reviews.prefix(5) {
-            let head = NSMutableAttributedString(string: String(repeating: "★", count: r.rating) + String(repeating: "☆", count: max(0, 5 - r.rating)),
-                                                 attributes: [.foregroundColor: Theme.Color.star, .font: Theme.Font.secondary])
+            let head = NSMutableAttributedString(attributedString: Theme.stars(r.rating, empty: max(0, 5 - r.rating), font: Theme.Font.secondary, color: Theme.Color.star))
             head.append(NSAttributedString(string: "  \(r.author) · \(r.when)",
                                            attributes: [.foregroundColor: Theme.Color.textTertiary, .font: Theme.Font.secondary]))
             let top = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary)

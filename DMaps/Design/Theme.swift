@@ -135,7 +135,64 @@ enum Theme {
     }
 
     static func symbol(_ name: String, size: CGFloat = 17, weight: UIImage.SymbolWeight = .regular) -> UIImage? {
-        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))
+        // Stars are all the one drawn here (the map pins' star), not the system's.
+        if name.hasPrefix("star") {
+            let heavy = [.semibold, .bold, .heavy, .black].contains(weight)
+            return star(size: size * 1.2, filled: name.hasSuffix(".fill"), slashed: name.contains(".slash"), line: size * (heavy ? 0.115 : 0.095))
+        }
+        return UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))
+    }
+
+    /// The app's star, the shape on a saved place's pin: five points, the inner corners at 0.48 of
+    /// the way out, every corner a little rounded. A template image `size` square.
+    static func star(size: CGFloat, filled: Bool, slashed: Bool = false, line: CGFloat? = nil) -> UIImage {
+        let w = line ?? size * 0.08
+        // Filled: the shape plus a thin stroke of the same ink, which is what rounds its corners.
+        let edge = filled ? size * 0.11 : w
+        let radius = size / 2 - edge / 2 - 0.25
+        let image = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { r in
+            let ctx = r.cgContext
+            // (A five-pointed star's box is taller above its middle than below: set down a little.)
+            let mid = CGPoint(x: size / 2, y: size / 2 + radius * 0.05)
+            let path = CGMutablePath()
+            for i in 0..<10 {
+                let a = -CGFloat.pi / 2 + CGFloat(i) * .pi / 5, rr = i % 2 == 0 ? radius : radius * 0.48
+                let p = CGPoint(x: mid.x + cos(a) * rr, y: mid.y + sin(a) * rr)
+                if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            }
+            path.closeSubpath()
+            ctx.setLineJoin(.round)
+            ctx.setLineCap(.round)
+            ctx.setLineWidth(edge)
+            UIColor.black.set()
+            ctx.addPath(path)
+            ctx.drawPath(using: filled ? .fillStroke : .stroke)
+            if slashed {
+                let a = CGPoint(x: size * 0.14, y: size * 0.14), b = CGPoint(x: size * 0.86, y: size * 0.86)
+                ctx.setBlendMode(.clear)
+                ctx.setLineWidth(w * 3)
+                ctx.move(to: a); ctx.addLine(to: b); ctx.strokePath()
+                ctx.setBlendMode(.normal)
+                ctx.setLineWidth(w)
+                ctx.move(to: a); ctx.addLine(to: b); ctx.strokePath()
+            }
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }
+
+    /// Stars set in a line of text (a rating): `filled` of them solid, then `empty` in outline.
+    static func stars(_ filled: Int, empty: Int = 0, font: UIFont, color: UIColor) -> NSAttributedString {
+        let side = (font.capHeight * 1.32).rounded()
+        let out = NSMutableAttributedString()
+        for i in 0..<(filled + empty) {
+            let a = NSTextAttachment()
+            a.image = star(size: side, filled: i < filled).withTintColor(color, renderingMode: .alwaysOriginal)
+            a.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
+            out.append(NSAttributedString(attachment: a))
+            if i < filled + empty - 1 { out.append(NSAttributedString(string: "\u{200A}", attributes: [.font: font])) }
+        }
+        out.addAttribute(.font, value: font, range: NSRange(location: 0, length: out.length))
+        return out
     }
 }
 
