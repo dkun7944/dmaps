@@ -110,6 +110,7 @@ final class FlowUITests: XCTestCase {
             at(0.5, 0.7).press(forDuration: 0.05, thenDragTo: at(0.5, 0.25), withVelocity: XCUIGestureVelocity(1800), thenHoldForDuration: 0)
             pause(1.2)
         }
+        let scrolled = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); scrolled.lifetime = .keepAlways; scrolled.name = "s1-scrolled"; add(scrolled)
         at(0.5, 0.3).press(forDuration: 0.05, thenDragTo: at(0.5, 0.75), withVelocity: XCUIGestureVelocity(2400), thenHoldForDuration: 0)
         pause(1.5)
         // A row that's on screen (the table also holds rows it has made ahead, off screen), then back.

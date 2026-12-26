@@ -138,7 +138,14 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
             return v
         }()
         table.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(table)
+        // Under the search bar: the list runs up behind it, through a blur that deepens toward the
+        // top (as on a place's page), rather than being cut off at a line below the bar.
+        view.insertSubview(table, at: 0)
+        veil.alpha = 0
+        view.insertSubview(veil, aboveSubview: table)
+        underBar = table.observe(\.contentOffset) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateVeil() }
+        }
         let tableBottom = table.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
         tableBottom.priority = .defaultHigh
 
@@ -155,7 +162,11 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
             cancel.centerYAnchor.constraint(equalTo: fieldBox.centerYAnchor),
             cancel.widthAnchor.constraint(equalToConstant: Self.fieldHeight),
             cancel.heightAnchor.constraint(equalToConstant: Self.fieldHeight),
-            table.topAnchor.constraint(equalTo: fieldBox.bottomAnchor, constant: Theme.Space.s),
+            table.topAnchor.constraint(equalTo: view.topAnchor),
+            veil.topAnchor.constraint(equalTo: view.topAnchor),
+            veil.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            veil.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            veil.bottomAnchor.constraint(equalTo: fieldBox.bottomAnchor, constant: Theme.Space.l),
             table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableBottom,
@@ -195,6 +206,25 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         fieldLeading.constant = side + edge
         cancelTrailing.constant = -(side + edge)
         fieldTrailing.constant = -(side + edge + (closeShown ? Self.fieldHeight + Self.closeGap : 0))
+        // The list starts below the bar, and scrolls up behind it.
+        // (On whole pixels, as a list's position always is.)
+        let scale = max(view.window?.screen.scale ?? UIScreen.main.scale, 1)
+        let top = ((edge + Self.fieldHeight + Theme.Space.s) * scale).rounded() / scale
+        if abs(table.contentInset.top - top) > 0.01 {
+            let atTop = table.contentOffset.y <= -table.adjustedContentInset.top + 0.5
+            table.contentInset.top = top
+            table.verticalScrollIndicatorInsets.top = top
+            if atTop { table.contentOffset.y = -table.adjustedContentInset.top }
+        }
+        updateVeil()
+    }
+
+    private let veil = ProgressiveBlurBackdrop(radius: 12, washed: 0.8)
+    private var underBar: NSKeyValueObservation?
+    /// The blur behind the bar: only once something has scrolled under it, and only with the sheet open.
+    private func updateVeil() {
+        let past = table.contentOffset.y + table.adjustedContentInset.top
+        veil.alpha = max(0, min(1, past / 16)) * max(0, min(1, openness))
     }
 
     // MARK: Typing

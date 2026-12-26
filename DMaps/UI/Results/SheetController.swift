@@ -538,13 +538,20 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// under the bar as the sheet came up.
     private var held = false
     private var holder: NSKeyValueObservation?
+    private var holding = false
 
     private func hold(_ s: UIScrollView?) {
         holder = s?.observe(\.contentOffset) { [weak self] s, _ in
             MainActor.assumeIsolated {
-                guard let self, self.held else { return }
+                guard let self, self.held, !self.holding else { return }
+                // (To within a pixel, and never from inside itself: a list rounds where it's put to
+                // whole pixels, and with a top that wasn't one this put it back for ever.)
                 let top = -s.adjustedContentInset.top
-                if abs(s.contentOffset.y - top) > 0.01 { s.contentOffset.y = top }
+                if abs(s.contentOffset.y - top) > 0.5 {
+                    self.holding = true
+                    s.contentOffset.y = top
+                    self.holding = false
+                }
             }
         }
     }

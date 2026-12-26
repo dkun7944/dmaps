@@ -44,9 +44,23 @@ struct MapEffectsView: View {
             // The dark map as Apple draws it is navy and purple. Most of that is taken out, toward
             // dark gray: not all of it, so parks, water and blocks still tell apart.
             .saturation(dark ? Self.darkSaturation : 1)
+            // And a little more contrast, a little darker: streets and blocks stand apart more, on a
+            // map nearer black.
+            .contrast(dark ? Self.darkContrast : 1)
+            .brightness(dark ? Self.darkBrightness : 0)
             .ignoresSafeArea()
     }
 
+    private static func debug(_ name: String) -> Double? {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment[name].flatMap(Double.init)
+        #else
+        return nil
+        #endif
+    }
+    /// DEBUG: DMAPS_CONTRAST, DMAPS_BRIGHT to try others.
+    private static let darkContrast = debug("DMAPS_CONTRAST") ?? 1.2
+    private static let darkBrightness = debug("DMAPS_BRIGHT") ?? -0.02
     /// How much of the dark map's own color is kept (1: all of it). DEBUG: DMAPS_SAT=<0…1> to try others.
     private static let darkSaturation: Double = {
         #if DEBUG
