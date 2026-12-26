@@ -205,7 +205,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         startLocation()
 
         NotificationCenter.default.addObserver(forName: Favorites.didChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadPins() }
+            MainActor.assumeIsolated { self?.savedFor = [:]; self?.reloadPins(); self?.refreshApplePOIs() }
         }
         reloadPins()
     }
@@ -552,6 +552,21 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     }
     private var hoursWaiting = false
 
+    /// The saved place that one of Apple's is: the same name, within 80m. (Remembered: the saved
+    /// places only change when one is added or taken away.)
+    private func saved(_ a: ApplePOI) -> Place? {
+        if let known = savedFor[a.key] { return known }
+        let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
+        let found = Favorites.shared.places.first { p in
+            abs(p.latitude - a.coordinate.latitude) < 0.001 && abs(p.longitude - a.coordinate.longitude) < 0.0014
+                && here.distance(from: CLLocation(latitude: p.latitude, longitude: p.longitude)) < 80
+                && NameMatch.score(a.name, p.name) >= NameMatch.enough
+        }
+        savedFor[a.key] = .some(found)
+        return found
+    }
+    private var savedFor: [String: Place?] = [:]
+
     private func refreshApplePOIs() {
         let r = flatRegion
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn, query == nil else { return placeLayer.setApple([]) }
@@ -560,7 +575,22 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let list = off.isEmpty ? all : all.filter { !off.contains(PlaceKind.of($0.category)) }
         var emoji: [String: String] = [:]
         for a in list { if let e = hours.emoji(a) { emoji[a.key] = e } }
-        placeLayer.setApple(list, closed: Set(list.filter(hours.isClosed).map(\.key)), emoji: emoji)
+        // One of the saved places: it sits where the saved pin does and wears the same emoji, so
+        // turning the saved places on and off doesn't move it or change its face.
+        let placed = list.map { a -> ApplePOI in
+            guard let s = saved(a) else { return a }
+            emoji[a.key] = s.emoji
+            return a.at(s.coordinate)
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["DMAPS_SAVED_LOG"] == "1" {
+            for (a, p) in zip(list, placed) where saved(a) != nil {
+                let d = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude).distance(from: CLLocation(latitude: p.coordinate.latitude, longitude: p.coordinate.longitude))
+                debugMark("saved match \(a.name): moved \(Int(d)) m, \(a.emoji) → \(emoji[a.key] ?? "")")
+            }
+        }
+        #endif
+        placeLayer.setApple(placed, closed: Set(list.filter(hours.isClosed).map(\.key)), emoji: emoji)
     }
     /// The last look was taken on the way out, so places coming into view were held to the zoom ahead.
     private var heldBack = false

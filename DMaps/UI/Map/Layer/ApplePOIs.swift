@@ -55,6 +55,13 @@ struct ApplePOI: Hashable, Codable {
     }
     func hash(into h: inout Hasher) { h.combine(key) }
 
+    /// The same place, shown somewhere else (where the saved place it is sits: see the map).
+    func at(_ c: CLLocationCoordinate2D) -> ApplePOI {
+        var p = ApplePOI(key: key, name: name, coordinate: c, category: category)
+        p.prominence = prominence; p.reach = reach; p.reachAll = reachAll
+        return p
+    }
+
     /// Places of one kind keep their distance from each other; other kinds don't count.
     var kind: String { category?.rawValue ?? "" }
 

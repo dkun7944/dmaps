@@ -227,7 +227,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     func setApple(_ pois: [ApplePOI], closed: Set<String> = [], emoji: [String: String] = [:]) {
         // The same places as before (a pan that brought nothing new): nothing to redo.
         guard closed != appleClosed || emoji != appleEmoji || pois.count != apple.count
-                || !zip(pois, apple).allSatisfy({ $0.key == $1.key && $0.prominence == $1.prominence }) else { return }
+                || !zip(pois, apple).allSatisfy({ $0.key == $1.key && $0.prominence == $1.prominence && $0.coordinate.latitude == $1.coordinate.latitude && $0.coordinate.longitude == $1.coordinate.longitude }) else { return }
         apple = pois
         appleClosed = closed
         appleEmoji = emoji
