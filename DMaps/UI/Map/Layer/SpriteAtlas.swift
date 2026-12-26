@@ -136,7 +136,10 @@ final class SpriteAtlas {
 enum Sprites {
     static let chipSize: CGFloat = 24        // our resting pins
     static let balloonHead: CGFloat = 40     // selected
-    static let balloonTip: CGFloat = 12
+    /// From the bottom of the head down to the place: the point, a gap, and half the dot.
+    static let balloonTip: CGFloat = 14
+    static let balloonPoint: CGFloat = 6
+    static let balloonDot: CGFloat = 9
     static let labelFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
     static let labelWidth: CGFloat = 110
     /// Room around a pin for its shadow: a soft one, the same on every side.
@@ -164,31 +167,32 @@ enum Sprites {
         }
     }
 
-    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)9") }
+    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)10") }
 
-    /// Selected: Apple's balloon shape in the same neutral gradient and ring, tip on the place.
+    /// Selected, in the shape Apple's map uses: a round head with a small point under it, and
+    /// below the point, apart from it, a dot on the place itself. Our ring, fill and shadow.
     static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> SpriteAtlas.Entry? {
         let warm = warm && closed
-        let h = balloonHead, tip = balloonTip, pad: CGFloat = 12
-        let size = CGSize(width: h + pad * 2, height: h + tip + pad * 2)
-        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)9", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
+        let h = balloonHead, tip = balloonTip, pad: CGFloat = 12, dot = balloonDot
+        let size = CGSize(width: h + pad * 2, height: h + tip + dot / 2 + pad * 2)
+        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)10", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
             ctx.translateBy(x: pad, y: pad)
-            let path = balloonPath(head: h, tip: tip)
+            let ringColor = ring(dark, closed, warm).cgColor
+            let spot = CGRect(x: h / 2 - dot / 2, y: h + tip - dot / 2, width: dot, height: dot)
+            // Head, point and dot in the ring's color, with one shadow under all of it.
             ctx.saveGState()
             ctx.setShadow(offset: .zero, blur: 10, color: UIColor(white: 0, alpha: closed ? 0.15 : (dark ? 0.45 : 0.28)).cgColor)
-            ctx.addPath(path)
-            ctx.setFillColor(ring(dark, closed, warm).cgColor)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.setFillColor(ringColor)
+            ctx.addPath(balloonPath(head: h, point: balloonPoint))
             ctx.fillPath()
+            ctx.fillEllipse(in: spot)
+            ctx.endTransparencyLayer()
             ctx.restoreGState()
-            ctx.saveGState()
-            ctx.addPath(path)
-            ctx.clip()
-            gradient(in: CGRect(x: 0, y: 0, width: h, height: h + tip), colors: neutral(dark, closed, warm), ctx: ctx, circle: false)
-            ctx.restoreGState()
-            ctx.addPath(path)
-            ctx.setStrokeColor(ring(dark, closed, warm).cgColor)
-            ctx.setLineWidth(2)
-            ctx.strokePath()
+            // The fill, 2pt in: the head's, and the dot's.
+            gradient(in: CGRect(x: 0, y: 0, width: h, height: h).insetBy(dx: 2, dy: 2), colors: neutral(dark, closed, warm), ctx: ctx)
+            ctx.setFillColor((neutral(dark, closed, warm).first ?? .gray).cgColor)
+            ctx.fillEllipse(in: spot.insetBy(dx: 2, dy: 2))
             ctx.setAlpha(closed ? fadedEmoji : 1)
             drawEmoji(emoji, size: 18, center: CGPoint(x: h / 2, y: h / 2))
             ctx.setAlpha(1)
@@ -392,13 +396,16 @@ enum Sprites {
         s.draw(at: CGPoint(x: center.x - b.width / 2 - o.x, y: center.y - b.height / 2 - o.y))
     }
 
-    private static func balloonPath(head h: CGFloat, tip: CGFloat) -> CGPath {
+    /// A circle with a small point under it, sides curving in.
+    private static func balloonPath(head h: CGFloat, point: CGFloat) -> CGPath {
         let r = h / 2
         let p = CGMutablePath()
-        let spread: CGFloat = .pi / 4.2
+        let spread: CGFloat = 0.36
+        let left = CGPoint(x: r - r * sin(spread), y: r + r * cos(spread))
         p.addArc(center: CGPoint(x: r, y: r), radius: r, startAngle: .pi / 2 + spread, endAngle: .pi / 2 - spread, clockwise: false)
-        p.addQuadCurve(to: CGPoint(x: r, y: h + tip), control: CGPoint(x: r + 3, y: h + tip * 0.45))
-        p.addQuadCurve(to: CGPoint(x: r - r * sin(spread), y: r + r * cos(spread)), control: CGPoint(x: r - 3, y: h + tip * 0.45))
+        p.addQuadCurve(to: CGPoint(x: r + 1, y: h + point - 0.8), control: CGPoint(x: r + 2.6, y: h + 0.6))
+        p.addQuadCurve(to: CGPoint(x: r - 1, y: h + point - 0.8), control: CGPoint(x: r, y: h + point + 0.4))
+        p.addQuadCurve(to: left, control: CGPoint(x: r - 2.6, y: h + 0.6))
         p.closeSubpath()
         return p
     }
