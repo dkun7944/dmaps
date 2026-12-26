@@ -400,7 +400,7 @@ final class PlaceViewController: UIViewController, SheetPage {
             status.attributedText = note(lookup == .pending ? " " : "No details for this place on Google Maps")
             if lookup == .missing {
                 let b = directionsButton()
-                (b as? DirectionsButton)?.show(symbol: "arrow.triangle.turn.up.right.diamond.fill", text: "Go", animated: false) {}
+                (b as? DirectionsButton)?.show(symbol: "arrow.triangle.turn.up.right.diamond.fill", text: "Directions", animated: false) {}
                 actions.addArrangedSubview(b)
             }
             clearDetails()
@@ -757,7 +757,7 @@ final class PlaceViewController: UIViewController, SheetPage {
         let how = Travel.chosen, key = travelKey
         let known = Self.times[key] != nil || Self.untimed.contains(key) || PlacesAPI.isDemo
         if let b = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "directions" }) as? DirectionsButton {
-            let text = Self.times[key].map(Self.timeText) ?? (known ? "Go" : nil)
+            let text = Self.times[key].map(Self.timeText) ?? (known ? "Directions" : nil)
             b.show(symbol: how.symbol, text: text, animated: b.window != nil) { [weak self] in self?.actions.superview?.layoutIfNeeded() }
         }
         guard !known, timingKey != key else { return }
@@ -785,8 +785,7 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     private static func timeText(_ seconds: TimeInterval) -> String {
         let m = max(1, Int((seconds / 60).rounded()))
-        // (Short enough for the button's fixed width, whatever the time.)
-        return m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) hr" : "\(m / 60)h \(m % 60)m"
+        return m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) hr" : "\(m / 60) hr \(m % 60) min"
     }
 
     private func directionsMenu() -> [MenuSection] {
@@ -944,13 +943,17 @@ final class PlaceViewController: UIViewController, SheetPage {
 
 /// The directions button: the way of going's symbol and how long it takes.
 ///
-/// It is one fixed width, and nothing in it ever moves: the symbol sits at the left, and the time
-/// (or, until that's known, a bar in its place) next to it. So there's no layout to animate and no
-/// text to cut short; the only change it ever makes is a fade between the bar and the time.
+/// Its width is worked out here and set outright: the same margin left of the symbol and right of
+/// the time, whatever they are. Until the time is known a bar stands in its place, about as wide
+/// as a time, so the button changes little or not at all when the time comes; what change there is
+/// is one animation, with the fade from bar to time.
 /// The symbol and the words are views of its own, not the button configuration's (changing a
-/// configuration's title drew its image out of place for a few frames).
+/// configuration's title drew its image out of place for a few frames), and the words are never
+/// held to a width, so they can't be cut short.
 final class DirectionsButton: UIButton {
-    static let width: CGFloat = 118
+    private static let margin: CGFloat = 18, gap: CGFloat = 7, barWidth: CGFloat = 46
+    /// About what it comes to with a short time: the room kept for it before it's made.
+    static let width: CGFloat = 104
     private let icon = UIImageView()
     private let words = UILabel.make(Theme.Font.bodyStrong, .white)
     private let bar = UIView()
@@ -958,6 +961,8 @@ final class DirectionsButton: UIButton {
     private var symbol = ""
     private var text: String?
     private var waiting = false
+    private lazy var wide = widthAnchor.constraint(equalToConstant: Self.width)
+    private lazy var iconWide = icon.widthAnchor.constraint(equalToConstant: 16)
 
     convenience init(action: @escaping () -> Void) {
         var c = UIButton.Configuration.filled()
@@ -968,9 +973,6 @@ final class DirectionsButton: UIButton {
         icon.tintColor = .white
         icon.contentMode = .center
         words.lineBreakMode = .byClipping
-        // (A time a little too long is set a little smaller, never cut.)
-        words.adjustsFontSizeToFitWidth = true
-        words.minimumScaleFactor = 0.75
         // The bar's own alpha is for coming and going; what breathes is the fill inside it.
         fill.backgroundColor = UIColor(white: 1, alpha: 0.45)
         fill.layer.cornerRadius = 4
@@ -984,15 +986,15 @@ final class DirectionsButton: UIButton {
         }
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Theme.Size.control),
-            widthAnchor.constraint(equalToConstant: Self.width),
-            icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+            wide,
+            iconWide,
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.margin),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            words.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 46),
-            words.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            words.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
             words.centerYAnchor.constraint(equalTo: centerYAnchor),
             bar.leadingAnchor.constraint(equalTo: words.leadingAnchor),
             bar.centerYAnchor.constraint(equalTo: centerYAnchor),
-            bar.widthAnchor.constraint(equalToConstant: 46),
+            bar.widthAnchor.constraint(equalToConstant: Self.barWidth),
             bar.heightAnchor.constraint(equalToConstant: 11),
         ])
     }
@@ -1003,14 +1005,40 @@ final class DirectionsButton: UIButton {
         if window != nil, waiting { PlaceSkeleton.breathe(fill.layer) }
     }
 
-    /// `text` nil: not known yet.
+    /// The width for what's showing: margin, symbol, gap, the time (or the bar), margin.
+    private func fit() {
+        let inside = text.map { ceil(($0 as NSString).size(withAttributes: [.font: words.font as Any]).width) } ?? Self.barWidth
+        wide.constant = Self.margin + iconWide.constant + Self.gap + inside + Self.margin
+    }
+
+    /// `text` nil: not known yet. `layout`: lays out whatever the button stands in, inside the
+    /// animation, when its width changes.
     func show(symbol: String, text: String?, animated: Bool, layout: @escaping () -> Void = {}) {
+        let first = self.symbol.isEmpty
+        var changed = false
         if symbol != self.symbol {
             self.symbol = symbol
-            icon.image = Theme.symbol(symbol, size: 15, weight: .semibold)
+            let image = Theme.symbol(symbol, size: 15, weight: .semibold)
+            icon.image = image
+            iconWide.constant = ceil(image?.size.width ?? 16)
+            changed = true
         }
-        guard text != self.text || (text == nil) != waiting else { return }
+        let textChanged = first || text != self.text || (text == nil) != waiting
+        guard changed || textChanged else { return }
         self.text = text
+        let was = wide.constant
+        fit()
+        let resized = abs(wide.constant - was) > 0.5
+        func settle() {
+            guard resized else { return }
+            if animated, !first {
+                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                               options: [.allowUserInteraction, .beginFromCurrentState], animations: layout)
+            } else {
+                UIView.performWithoutAnimation(layout)
+            }
+        }
+        guard textChanged else { return settle() }
         // From wherever a fade in progress has got to.
         func hold(_ v: UIView) {
             if let now = v.layer.presentation()?.opacity { v.alpha = CGFloat(now) }
@@ -1022,6 +1050,7 @@ final class DirectionsButton: UIButton {
             words.alpha = 0
             words.text = nil
             PlaceSkeleton.breathe(fill.layer)
+            settle()
             // The bar comes up gently, after a beat: a time that's in within a moment (most are)
             // takes its place before the bar has shown at all.
             UIView.animate(withDuration: 0.3, delay: 0.2, options: [.curveEaseOut, .allowUserInteraction]) { self.bar.alpha = 1 }
@@ -1029,8 +1058,12 @@ final class DirectionsButton: UIButton {
         }
         let wasWaiting = waiting
         waiting = false
-        words.text = text
-        guard animated, wasWaiting else {
+        UIView.performWithoutAnimation {
+            words.text = text
+            words.sizeToFit()
+        }
+        settle()
+        guard animated, wasWaiting, !first else {
             words.alpha = 1
             bar.alpha = 0
             fill.layer.removeAnimation(forKey: "breathe")
