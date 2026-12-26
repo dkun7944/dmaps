@@ -144,10 +144,10 @@ enum Sprites {
     /// Our pin: top-lit neutral gradient, 2pt ring (white on the light map, deep navy on the dark one).
     /// `closed`: solid still, but in colors most of the way to the map's own, with the emoji faint: it
     /// reads as faded without the map showing through it.
-    static func chip(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool = false) -> SpriteAtlas.Entry? {
+    static func chip(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool = false, star: Bool = false) -> SpriteAtlas.Entry? {
         let warm = warm && closed
         let d = chipSize, pad = shadowPad, side = d + pad * 2
-        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)|\(warm)", size: CGSize(width: side, height: side),
+        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)", size: CGSize(width: side, height: side),
                             anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
             let outer = CGRect(x: pad, y: pad, width: d, height: d)
             ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 3, color: UIColor(white: 0, alpha: (dark ? 0.45 : 0.3) * (closed ? 0.4 : 1)).cgColor)
@@ -157,17 +157,19 @@ enum Sprites {
             gradient(in: outer.insetBy(dx: 2, dy: 2), colors: neutral(dark, closed, warm), ctx: ctx)
             ctx.setAlpha(closed ? fadedEmoji : 1)
             drawEmoji(emoji, size: 10.5, center: CGPoint(x: side / 2, y: side / 2))
+            ctx.setAlpha(1)
+            if star { drawStar(ctx, corner: CGPoint(x: side / 2, y: side / 2), of: d / 2, radius: 4.5, dark: dark, closed: closed, warm: warm) }
         }
     }
 
-    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)") }
+    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)") }
 
     /// Selected: Apple's balloon shape in the same neutral gradient and ring, tip on the place.
-    static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool) -> SpriteAtlas.Entry? {
+    static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> SpriteAtlas.Entry? {
         let warm = warm && closed
         let h = balloonHead, tip = balloonTip, pad: CGFloat = 6
         let size = CGSize(width: h + pad * 2, height: h + tip + pad * 2)
-        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
+        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
             ctx.translateBy(x: pad, y: pad)
             let path = balloonPath(head: h, tip: tip)
             ctx.saveGState()
@@ -187,6 +189,8 @@ enum Sprites {
             ctx.strokePath()
             ctx.setAlpha(closed ? fadedEmoji : 1)
             drawEmoji(emoji, size: 18, center: CGPoint(x: h / 2, y: h / 2))
+            ctx.setAlpha(1)
+            if star { drawStar(ctx, corner: CGPoint(x: h / 2, y: h / 2), of: h / 2, radius: 6.5, dark: dark, closed: closed, warm: warm) }
         }
     }
 
@@ -349,6 +353,36 @@ enum Sprites {
     }
 
     /// Draws the emoji with its visible pixels centered on `center` (see EmojiFont.inkOffset).
+    /// A saved place's mark: a small yellow star on the pin's top right edge, with a border the
+    /// pin's own ring color and width (2pt), so it reads as cut into the ring.
+    private static func drawStar(_ ctx: CGContext, corner c: CGPoint, of r: CGFloat, radius: CGFloat, dark: Bool, closed: Bool, warm: Bool) {
+        let at = CGPoint(x: c.x + r * 0.707, y: c.y - r * 0.707)
+        let path = CGMutablePath()
+        for i in 0..<10 {
+            let a = -CGFloat.pi / 2 + CGFloat(i) * .pi / 5, rr = i % 2 == 0 ? radius : radius * 0.48
+            let p = CGPoint(x: at.x + cos(a) * rr, y: at.y + sin(a) * rr)
+            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+        }
+        path.closeSubpath()
+        ctx.saveGState()
+        ctx.setLineJoin(.round)
+        ctx.addPath(path)
+        ctx.setStrokeColor(ring(dark, closed, warm).cgColor)
+        ctx.setLineWidth(4 + 1.2)   // 2pt of border beyond the star's own rounded edge
+        ctx.strokePath()
+        let yellow = UIColor(red: 1, green: 0.80, blue: 0.10, alpha: 1)
+        let fill = (closed ? toMap(yellow, dark, warm) : yellow).cgColor
+        ctx.addPath(path)
+        ctx.setFillColor(fill)
+        ctx.fillPath()
+        // Corners a little rounded.
+        ctx.addPath(path)
+        ctx.setStrokeColor(fill)
+        ctx.setLineWidth(1.2)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
     private static func drawEmoji(_ emoji: String, size: CGFloat, center: CGPoint) {
         let s = NSAttributedString(string: emoji, attributes: [.font: EmojiFont.of(size: size)])
         let b = s.size()

@@ -48,6 +48,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         let emoji: String
         let ours: Bool
         let closed: Bool
+        /// One of the saved places: it wears a small star.
+        var starred = false
         let labelSize: CGSize
         /// No longer on the map (data changed): drawn only to fade out where it was.
         var leaving = false
@@ -224,13 +226,14 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     /// `closed`: the keys of those known to be closed right now, which are drawn fainter.
     /// `emoji`: a more telling emoji than its own, for those that have one (see HoursStore).
-    func setApple(_ pois: [ApplePOI], closed: Set<String> = [], emoji: [String: String] = [:]) {
+    func setApple(_ pois: [ApplePOI], closed: Set<String> = [], emoji: [String: String] = [:], starred: Set<String> = []) {
         // The same places as before (a pan that brought nothing new): nothing to redo.
-        guard closed != appleClosed || emoji != appleEmoji || pois.count != apple.count
+        guard closed != appleClosed || emoji != appleEmoji || starred != appleStarred || pois.count != apple.count
                 || !zip(pois, apple).allSatisfy({ $0.key == $1.key && $0.prominence == $1.prominence && $0.coordinate.latitude == $1.coordinate.latitude && $0.coordinate.longitude == $1.coordinate.longitude }) else { return }
         apple = pois
         appleClosed = closed
         appleEmoji = emoji
+        appleStarred = starred
         itemsDirty = true
         redraw()
     }
@@ -315,8 +318,13 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         @objc func tick() { MainActor.assumeIsolated { layer?.setNeedsDisplay() } }
     }
 
+    private var appleStarred: Set<String> = []
+    /// A place was saved or taken off: the stars are worked out again.
+    func favoritesChanged() { itemsDirty = true; redraw() }
+
     private func rebuildItems() {
         var list: [Item] = []
+        let saved = Set(Favorites.shared.places.map(\.id))
         let base = oursAreResults ? 5000 : 4000
         let chosen = selected?.key
         func add(_ p: Place) {
@@ -324,7 +332,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             let rating = Int((p.rating ?? 3.5) * 100)
             list.append(Item(key: key, mark: .ours(p), point: MKMapPoint(p.coordinate), priority: key == chosen ? 100_000 : base + rating,
                              name: p.name, emoji: emojiOverride[p.id] ?? emojis.of(p), ours: true, closed: p.closedForGood == true || p.status?.open == false,
-                             labelSize: Sprites.labelLayout(p.name)))
+                             starred: saved.contains(p.id), labelSize: Sprites.labelLayout(p.name)))
         }
         ours.forEach(add)
         if case .ours(let p)? = selected, !ours.contains(where: { $0.id == p.id }) { add(p) }
@@ -345,7 +353,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 if dup { continue }
             }
             list.append(Item(key: a.key, mark: .apple(a), point: a.mapPoint, priority: picked ? 100_000 : 2000 + a.rank * 300 + Int(a.prominence * 400),
-                             name: a.name, emoji: appleEmoji[a.key] ?? a.emoji, ours: false, closed: appleClosed.contains(a.key), labelSize: Sprites.labelLayout(a.name)))
+                             name: a.name, emoji: appleEmoji[a.key] ?? a.emoji, ours: false, closed: appleClosed.contains(a.key), starred: appleStarred.contains(a.key), labelSize: Sprites.labelLayout(a.name)))
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.
         var next = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }
@@ -657,7 +665,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         }
         var plans = [Plan](repeating: Plan(), count: items.count)
         let head = Sprites.balloonHead, tip = Sprites.balloonTip, halo = Sprites.halo
-        var onScreen: [(emoji: String, closed: Bool)] = []   // the look of every pin in view
+        var onScreen: [(emoji: String, closed: Bool, star: Bool)] = []   // the look of every pin in view
         for i in order {
             let item = items[i], pt = points[i]
             let look: Look
@@ -665,12 +673,12 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             plans[i].look = look
             if item.leaving { continue }
             let picked = item.key == chosen
-            guard let chipSprite = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) else { continue }
-            let balloon = picked || look.pop > 0.001 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) : nil
+            guard let chipSprite = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred) else { continue }
+            let balloon = picked || look.pop > 0.001 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred) : nil
             if picked, balloon == nil { continue }
             plans[i].chip = chipSprite
             plans[i].balloon = balloon
-            if bounds.contains(pt), !onScreen.contains(where: { $0.emoji == item.emoji && $0.closed == item.closed }) { onScreen.append((item.emoji, item.closed)) }
+            if bounds.contains(pt), !onScreen.contains(where: { $0.emoji == item.emoji && $0.closed == item.closed && $0.star == item.starred }) { onScreen.append((item.emoji, item.closed, item.starred)) }
             // The box it claims: the balloon when selected, the round pin otherwise.
             plans[i].iconBox = picked ? CGRect(x: pt.x - head / 2, y: pt.y - head - tip, width: head, height: head + tip)
                                       : CGRect(x: pt.x - chip / 2, y: pt.y - chip / 2, width: chip, height: chip)
@@ -799,8 +807,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 ease(&look.alpha, to: 0)
                 ease(&look.name, to: 0)
                 if look.alpha <= 0.01 { leavingDone = true; continue }
-                if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) {
-                    emitPin(chip: c, balloon: look.pop > 0.02 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm) : nil,
+                if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred) {
+                    emitPin(chip: c, balloon: look.pop > 0.02 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred) : nil,
                             at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
                 }
                 if let side = look.side, look.name > 0.01, let l = name(item, side: side, color: look.color, colorKey: look.colorKey) {
@@ -923,8 +931,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // The balloon a pin turns into when it's tapped is drawn ahead of the tap, one a frame while
         // nothing else is going on. (It's a few milliseconds of drawing, and it used to fall in the
         // frame of the tap, on top of everything that opens the place.)
-        if !animating, let next = onScreen.first(where: { !Sprites.hasBalloon(atlas, emoji: $0.emoji, dark: dark, closed: $0.closed, warm: warm) }) {
-            _ = Sprites.balloon(atlas, emoji: next.emoji, dark: dark, closed: next.closed, warm: warm)
+        if !animating, let next = onScreen.first(where: { !Sprites.hasBalloon(atlas, emoji: $0.emoji, dark: dark, closed: $0.closed, warm: warm, star: $0.star) }) {
+            _ = Sprites.balloon(atlas, emoji: next.emoji, dark: dark, closed: next.closed, warm: warm, star: next.star)
             animating = true
         }
 

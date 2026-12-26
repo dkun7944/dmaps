@@ -90,8 +90,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         // Flat: the layer's projection is a scale and a turn of the visible map. Two fingers turn it.
         map.isRotateEnabled = true
         map.isPitchEnabled = false
-        tint.setWarm(savedOn, animated: false)
-        placeLayer.warm = savedOn
         addChild(mapHost)
         view.addSubview(mapHost.view)
         mapHost.view.pinEdges(to: view)
@@ -205,7 +203,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         startLocation()
 
         NotificationCenter.default.addObserver(forName: Favorites.didChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.savedFor = [:]; self?.reloadPins(); self?.refreshApplePOIs() }
+            MainActor.assumeIsolated { self?.savedFor = [:]; self?.placeLayer.favoritesChanged(); self?.reloadPins(); self?.refreshApplePOIs() }
         }
         reloadPins()
     }
@@ -320,7 +318,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// A saved list (or all saved places) in the sheet, and only its pins on the map.
     func showSaved(list: String?) {
-        if !savedOn { savedOn = true; tint.setWarm(true, animated: true); placeLayer.warm = true; updateSavedButton(); refreshApplePOIs() }
+        if !savedOn { savedOn = true; updateSavedButton(); refreshApplePOIs() }
         searchTask?.cancel()
         query = nil
         results = []
@@ -487,8 +485,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// Saved on: only saved places. Off: only Apple's. (Search results show either way.)
     private func toggleSaved() {
         savedOn.toggle()
-        tint.setWarm(savedOn, animated: true)
-        placeLayer.warm = savedOn
         updateSavedButton()
         reloadPins()
         refreshApplePOIs()
@@ -577,8 +573,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         for a in list { if let e = hours.emoji(a) { emoji[a.key] = e } }
         // One of the saved places: it sits where the saved pin does and wears the same emoji, so
         // turning the saved places on and off doesn't move it or change its face.
+        var starred: Set<String> = []
         let placed = list.map { a -> ApplePOI in
             guard let s = saved(a) else { return a }
+            starred.insert(a.key)
             emoji[a.key] = s.emoji
             return a.at(s.coordinate)
         }
@@ -590,7 +588,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             }
         }
         #endif
-        placeLayer.setApple(placed, closed: Set(list.filter(hours.isClosed).map(\.key)), emoji: emoji)
+        placeLayer.setApple(placed, closed: Set(list.filter(hours.isClosed).map(\.key)), emoji: emoji, starred: starred)
     }
     /// The last look was taken on the way out, so places coming into view were held to the zoom ahead.
     private var heldBack = false
