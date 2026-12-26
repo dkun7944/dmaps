@@ -120,10 +120,17 @@ final class FlowUITests: XCTestCase {
             .sorted { $0.frame.minY < $1.frame.minY }
         guard let row = rows.first else { XCTFail("no row on screen"); return }
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.12)).tap(); pause(2.2)
+        let opened = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); opened.lifetime = .keepAlways; add(opened)
         app.buttons["Back"].firstMatch.tap(); pause(1.6)
         // The sheet down to half, then pins on the map: one, another.
-        at(0.5, 0.09).press(forDuration: 0.05, thenDragTo: at(0.5, 0.5), withVelocity: XCUIGestureVelocity(1000), thenHoldForDuration: 0)
-        pause(1.5)
+        // (Only if it's at full: back from a place opened from the list leaves it at half, and the
+        // same drag would then be on the map, carrying the pins off the screen.)
+        let field = app.textFields.firstMatch
+        if field.exists, field.frame.minY < app.windows.firstMatch.frame.height * 0.3 {
+            at(0.5, 0.09).press(forDuration: 0.05, thenDragTo: at(0.5, 0.5), withVelocity: XCUIGestureVelocity(1000), thenHoldForDuration: 0)
+            pause(1.5)
+        }
+        let half = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); half.lifetime = .keepAlways; half.name = "s2-half"; add(half)
         let frame = app.windows.firstMatch.frame
         let pins = app.buttons.matching(identifier: "pin")
         let open = (0..<min(pins.count, 40)).map { pins.element(boundBy: $0) }.filter {
@@ -135,6 +142,7 @@ final class FlowUITests: XCTestCase {
             pause(2.4)
         }
         // (A list is under the place here, so it has a back button.)
+        let pinned = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); pinned.lifetime = .keepAlways; pinned.name = "s3-pin"; add(pinned)
         app.buttons["Back"].firstMatch.tap(); pause(1.6)
         // A bare spot on the map: nothing opens, the list stays.
         let taken = (0..<min(pins.count, 60)).map { pins.element(boundBy: $0).frame }
