@@ -181,6 +181,26 @@ final class TopBar: UIView {
 
     /// Title constraints only apply while there is a title, so an empty one never limits the groups.
     private var titleConstraints: [NSLayoutConstraint] = []
+    /// The title's width, said outright: all the room between the two groups, the same on both
+    /// sides of the middle. Left to work it out from its text, a two-line label went by the width
+    /// it was last laid out at, and a page laid out while the sheet was still the small search bar
+    /// kept its name squeezed into a few letters a line once the sheet was wide.
+    private lazy var titleWidth: NSLayoutConstraint = {
+        let c = titleLabel.widthAnchor.constraint(equalToConstant: 0)
+        c.priority = UILayoutPriority(999)
+        return c
+    }()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = max(left.frame.maxX, bounds.width - right.frame.minX) + Theme.Space.s
+        let room = max(0, bounds.width - 2 * side)
+        if abs(titleWidth.constant - room) > 0.5 {
+            titleWidth.constant = room
+            titleLabel.preferredMaxLayoutWidth = room
+            super.layoutSubviews()
+        }
+    }
 
     var title: String? {
         get { titleLabel.text }
@@ -214,6 +234,7 @@ final class TopBar: UIView {
             titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor, constant: Theme.Space.s),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: right.leadingAnchor, constant: -Theme.Space.s),
+            titleWidth,
         ]
         // Groups hug their buttons (an empty group collapses to nothing).
         for g in [left, right] {

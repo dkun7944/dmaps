@@ -406,7 +406,11 @@ final class PlaceViewController: UIViewController, SheetPage {
         skeleton.hide(animated: view.window != nil)
         // The buttons: each is made once and kept (by what it does), so one that's showing never
         // blinks when the rest of the page is filled in.
-        var wanted: [(id: String, make: () -> UIButton)] = [("directions", { [unowned self] in self.directionsButton() })]
+        // Directions come once their time is known (or can't be had), so the button never shows
+        // one thing and then turns into another.
+        var wanted: [(id: String, make: () -> UIButton)] = []
+        directionsPlace = directionsReady ? place.id : nil
+        if directionsReady { wanted.append(("directions", { [unowned self] in self.directionsButton() })) }
         wanted.append(("save", { [unowned self] in
             Self.roundButton("Save", symbol: "star") { [weak self] in
                 guard let self else { return }
@@ -476,7 +480,7 @@ final class PlaceViewController: UIViewController, SheetPage {
                 let change = {
                     star.accessibilityValue = saved ? "Saved" : nil
                     star.configuration?.image = Theme.symbol(saved ? "star.fill" : "star", size: 15, weight: .semibold)
-                    let tint = saved ? Theme.Color.labelPalette[2] : Theme.Color.textPrimary
+                    let tint = saved ? Theme.Color.star : Theme.Color.textPrimary
                     star.configuration?.imageColorTransformer = UIConfigurationColorTransformer { _ in tint }
                 }
                 if fading, !added.contains(star) {
@@ -539,27 +543,20 @@ final class PlaceViewController: UIViewController, SheetPage {
         }
         #endif
         var wanted: [(key: String, make: () -> UIView)] = []
-        if let summary = place.summary {
-            wanted.append(("summary:" + summary, {
-                let l = UILabel.make(Theme.Font.body, Theme.Color.textPrimary, lines: 0)
-                l.text = summary
-                return l
-            }))
-        }
-        // Google's AI on the place (when there's no summary written by a person) and on its reviews,
-        // with the line Google asks for under them.
-        let ai = [place.summary == nil ? place.aiSummary : nil, place.reviewSummary].compactMap { $0 }
-        if !ai.isEmpty {
-            wanted.append(("ai:" + ai.joined(separator: "|"), { [unowned self] in
+        // What's said of the place, in one box: the description, then Google's AI on the place
+        // (when there's no description written by a person) and on its reviews.
+        let say = [place.summary, place.summary == nil ? place.aiSummary : nil, place.reviewSummary].compactMap { $0 }
+        if !say.isEmpty {
+            wanted.append(("say:" + say.joined(separator: "|"), {
                 let s = UIStackView()
                 s.axis = .vertical
                 s.spacing = Theme.Space.s
-                for t in ai {
+                for t in say {
                     let l = UILabel.make(Theme.Font.body, Theme.Color.textPrimary, lines: 0)
                     l.text = t
                     s.addArrangedSubview(l)
                 }
-                return self.section("What people say", Self.card(s))
+                return Self.card(s)
             }))
         }
         // One table for all the hours there are: being open first, then the kitchen, happy hour…
@@ -689,6 +686,10 @@ final class PlaceViewController: UIViewController, SheetPage {
         }
         b.layer.shadowOpacity = 0
         b.accessibilityLabel = "Directions"
+        let look = directionsLook
+        b.configuration?.title = look.title
+        b.configuration?.image = Theme.symbol(look.symbol, size: 15, weight: .semibold)
+        b.accessibilityHint = look.symbol
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(directionsHeld(_:)))
         hold.minimumPressDuration = 0.3
         b.addGestureRecognizer(hold)
@@ -751,39 +752,57 @@ final class PlaceViewController: UIViewController, SheetPage {
     private static var times: [String: TimeInterval] = [:]
     private var timing: Task<Void, Never>?
 
-    /// The button says the chosen way and its time, once Apple has worked it out.
+    /// The ways whose time couldn't be had (no route, or no knowing where we are): the button then
+    /// just says "Directions".
+    private static var untimed: Set<String> = []
+    private var travelKey: String { "\(place.id)|\(Travel.chosen.kind.rawValue)" }
+    private var directionsReady: Bool {
+        PlacesAPI.isDemo || Self.times[travelKey] != nil || Self.untimed.contains(travelKey)
+            || directionsPlace == place.id
+    }
+    /// The place the button is up for: it stays up while another way's time is fetched.
+    private var directionsPlace: String?
+    private var directionsLook: (title: String, symbol: String) {
+        guard let t = Self.times[travelKey] else { return ("Directions", "arrow.triangle.turn.up.right.diamond.fill") }
+        return (Self.timeText(t), Travel.chosen.symbol)
+    }
+
+    /// The button says the chosen way and its time, once Apple has worked it out. (After another
+    /// way is picked it keeps saying the old one until the new time is in.)
     private func updateDirections() {
-        guard let b = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "directions" }) as? UIButton else { return }
-        let how = Travel.chosen, key = "\(place.id)|\(how.kind.rawValue)"
-        let title = Self.times[key].map(Self.timeText) ?? "Directions"
-        let symbol = Self.times[key] == nil && how == .walk ? "arrow.triangle.turn.up.right.diamond.fill" : how.symbol
-        if b.configuration?.title != title || b.accessibilityHint != symbol {
-            let change = {
-                b.configuration?.title = title
-                b.configuration?.image = Theme.symbol(symbol, size: 15, weight: .semibold)
-                b.accessibilityHint = symbol
-            }
-            if b.window != nil, b.configuration?.title != nil {
-                UIView.transition(with: b, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
+        let how = Travel.chosen, key = travelKey
+        let known = Self.times[key] != nil || Self.untimed.contains(key)
+        if known, let b = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "directions" }) as? UIButton {
+            let look = directionsLook
+            if b.configuration?.title != look.title || b.accessibilityHint != look.symbol {
+                UIView.transition(with: b, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                    b.configuration?.title = look.title
+                    b.configuration?.image = Theme.symbol(look.symbol, size: 15, weight: .semibold)
+                    b.accessibilityHint = look.symbol
+                }
                 UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
                                options: [.allowUserInteraction]) { self.actions.superview?.layoutIfNeeded() }
-            } else {
-                change()
             }
         }
-        guard Self.times[key] == nil, !PlacesAPI.isDemo else { return }
+        guard !known, !PlacesAPI.isDemo, timingKey != key else { return }
         timing?.cancel()
+        timingKey = key
         let to = place.coordinate
         timing = Task { [weak self] in
             let ask = MKDirections.Request()
             ask.source = MKMapItem.forCurrentLocation()
             ask.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
             ask.transportType = how.kind
-            guard let eta = try? await MKDirections(request: ask).calculateETA(), !Task.isCancelled else { return }
-            Self.times[key] = eta.expectedTravelTime
-            self?.updateDirections()
+            let eta = try? await MKDirections(request: ask).calculateETA()
+            guard !Task.isCancelled else { return }
+            if let eta { Self.times[key] = eta.expectedTravelTime } else { Self.untimed.insert(key) }
+            guard let self, self.travelKey == key else { return }
+            self.timingKey = nil
+            // The button comes in now (the others slide over for it), or changes what it says.
+            if self.lookup == .none { self.render(fading: true) }
         }
     }
+    private var timingKey: String?
 
     private static func timeText(_ seconds: TimeInterval) -> String {
         let m = max(1, Int((seconds / 60).rounded()))
@@ -915,7 +934,7 @@ final class PlaceViewController: UIViewController, SheetPage {
         s.spacing = Theme.Space.s
         for r in place.reviews.prefix(5) {
             let head = NSMutableAttributedString(string: String(repeating: "★", count: r.rating) + String(repeating: "☆", count: max(0, 5 - r.rating)),
-                                                 attributes: [.foregroundColor: Theme.Color.labelPalette[2], .font: Theme.Font.secondary])
+                                                 attributes: [.foregroundColor: Theme.Color.star, .font: Theme.Font.secondary])
             head.append(NSAttributedString(string: "  \(r.author) · \(r.when)",
                                            attributes: [.foregroundColor: Theme.Color.textTertiary, .font: Theme.Font.secondary]))
             let top = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary)

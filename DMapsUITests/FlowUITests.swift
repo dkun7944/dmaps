@@ -234,9 +234,20 @@ final class FlowUITests: XCTestCase {
             return
         }
         let pin = app.buttons.matching(NSPredicate(format: "identifier == 'pin' AND label BEGINSWITH %@", name)).firstMatch
+        // The map is moved first (which shrinks the search bar to its small size), as a place is
+        // usually tapped after looking around.
+        at(0.5, 0.4).press(forDuration: 0.05, thenDragTo: at(0.5, 0.43), withVelocity: XCUIGestureVelocity(300), thenHoldForDuration: 0)
+        pause(0.3)
         XCTAssert(pin.waitForExistence(timeout: 8), "no pin named \(name)")
         pin.tap()
-        pause(6)
+        pause(2.5)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.lifetime = .keepAlways; add(shot)
+        // The name in the bar has its room: it isn't squeezed into a sliver.
+        let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", name)).allElementsBoundByIndex
+            .filter { $0.frame.minY > app.frame.height * 0.5 }.first
+        XCTAssertNotNil(title, "no title")
+        if let title { XCTAssertGreaterThan(title.frame.width, 100, "title squeezed: \(title.frame)") }
+        pause(1)
     }
 
     /// How long the search bar takes to react to a tap: at the bottom of the screen, and half way up.

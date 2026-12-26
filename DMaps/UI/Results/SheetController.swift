@@ -168,7 +168,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         set { UserDefaults.standard.set(Double(newValue), forKey: "keyboardHeight") }
     }
     /// How much of the sheet shows above the keyboard at half: the search bar and a row and a bit.
-    private static let aboveKeyboard: CGFloat = 150
+    private static let aboveKeyboard: CGFloat = 68
 
     @objc private func keyboardChanged(_ n: Notification) {
         guard let end = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,

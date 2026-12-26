@@ -752,7 +752,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         /// screen, or beside the tip if a button is in the way there. Everything else goes around it.
         func placePickedName(_ i: Int) {
             let pt = points[i], size = plans[i].nameSize
-            var below = CGPoint(x: pt.x - size.width / 2, y: pt.y + 2)
+            var below = CGPoint(x: pt.x - size.width / 2, y: pt.y + Sprites.balloonDot / 2 + 4)   // clear of the dot on the place
             if pt.x > 0, pt.x < bounds.width, size.width < bounds.width - 8 {
                 below.x = max(4, min(bounds.width - 4 - size.width, below.x))
             }

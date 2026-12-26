@@ -52,6 +52,8 @@ enum Theme {
 
         /// Muted palette used for user labels. Gmail colors are mapped onto the nearest of these
         /// so labels never shout.
+        /// The one yellow for stars: ratings, a saved place, the saved-places button.
+        static let star = UIColor.systemYellow
         static let labelPalette: [UIColor] = [
             dynamic(light: 0x3A7BD5, dark: 0x6FA3EE), // blue
             dynamic(light: 0x2E9C6A, dark: 0x5CC392), // green

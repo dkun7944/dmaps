@@ -522,7 +522,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private func updateSavedButton() {
         guard let b = savedButton, var c = b.configuration else { return }
         c.image = Theme.symbol(savedOn ? "star.fill" : "star", size: 16, weight: .medium)
-        c.baseForegroundColor = savedOn ? .systemYellow : Theme.Color.textPrimary
+        c.baseForegroundColor = savedOn ? Theme.Color.star : Theme.Color.textPrimary
         b.configuration = c
         b.accessibilityValue = savedOn ? "On" : "Off"
     }
