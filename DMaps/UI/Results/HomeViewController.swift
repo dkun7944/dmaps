@@ -22,7 +22,8 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
     static let fieldHeight: CGFloat = Theme.Size.control
     static var collapsedHeight: CGFloat { collapsedPad * 2 + fieldHeight }
     private lazy var fieldTop = fieldBox.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.collapsedPad)
-    private let fieldFill = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.1) : UIColor(white: 0, alpha: 0.06) }
+    /// The panel style, as on the place page's buttons and boxes: a shade off the sheet, in a hairline.
+    private let fieldFill = Theme.Color.panel
 
     let field = SearchField()
     private let fieldBox = UIView()
@@ -66,6 +67,8 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         fieldBox.backgroundColor = .clear
         fieldBox.layer.cornerRadius = Self.fieldHeight / 2
         fieldBox.layer.cornerCurve = .continuous
+        fieldBox.layer.borderWidth = 1 / UIScreen.main.scale
+        fieldBox.layer.borderColor = UIColor.clear.cgColor
         fieldBox.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(fieldBox)
 
@@ -101,6 +104,8 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         c.image = Theme.symbol("xmark", size: 16, weight: .semibold)
         c.baseForegroundColor = UIColor { $0.userInterfaceStyle == .dark ? .white : UIColor(white: 0.25, alpha: 1) }
         c.background.backgroundColor = fieldFill
+        c.background.strokeColor = Theme.Color.panelBorder
+        c.background.strokeWidth = 1 / UIScreen.main.scale
         c.background.cornerRadius = Self.fieldHeight / 2
         c.contentInsets = .zero
         cancel.configuration = c
@@ -173,6 +178,9 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         openness = p
         self.side = side
         guard isViewLoaded else { return }
+        // (The hairline comes and goes with the fill, as the sheet opens from the bar.)
+        let edge = Theme.Color.panelBorder.resolvedColor(with: traitCollection)
+        fieldBox.layer.borderColor = p <= 0.01 ? UIColor.clear.cgColor : edge.withAlphaComponent(edge.cgColor.alpha * p).cgColor
         fieldBox.backgroundColor = p <= 0.01 ? .clear : fieldFill.resolvedColor(with: traitCollection).withAlphaComponent(
             fieldFill.resolvedColor(with: traitCollection).cgColor.alpha * p)
         table.alpha = p
