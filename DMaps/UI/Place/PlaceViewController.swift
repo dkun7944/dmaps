@@ -422,7 +422,7 @@ final class PlaceViewController: UIViewController, SheetPage {
         wanted.append(("share", { [unowned self] in
             let b = Self.roundButton("Share", symbol: "square.and.arrow.up") { [weak self] in self?.share() }
             // The arrow's box sits low in its symbol: set up a little, it looks centered.
-            b.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0)
+            b.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 6, trailing: 0)
             return b
         }))
         // Booking: the place's own booking page if its site has one; else, for a place Google says

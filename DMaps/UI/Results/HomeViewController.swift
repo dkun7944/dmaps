@@ -27,6 +27,10 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
 
     let field = SearchField()
     private let fieldBox = UIView()
+    /// Open, the bar and the X are frosted like the buttons on a place's page, so the list that
+    /// scrolls up behind them blurs away instead of showing through.
+    private let fieldFrost = Chrome.blur()
+    private let cancelFrost = Chrome.blur()
     /// Covers the bar while nothing is being typed: a tap anywhere on it starts typing at once. (Left
     /// to itself, the text field takes a third of a second to react to the tap that gives it focus.)
     private let opener = UIControl()
@@ -71,6 +75,16 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         fieldBox.layer.borderColor = UIColor.clear.cgColor
         fieldBox.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(fieldBox)
+        for (frost, box) in [(fieldFrost, fieldBox), (cancelFrost, cancel as UIView)] {
+            frost.isUserInteractionEnabled = false
+            frost.clipsToBounds = true
+            frost.layer.cornerRadius = Self.fieldHeight / 2
+            frost.layer.cornerCurve = .continuous
+            frost.translatesAutoresizingMaskIntoConstraints = false
+            box.insertSubview(frost, at: 0)
+            frost.pinEdges(to: box)
+        }
+        fieldFrost.isHidden = true
 
         field.font = Theme.Font.body
         // No built-in rounded background: the sheet (collapsed) or fieldBox (open) is the bar.
@@ -103,7 +117,7 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         var c = UIButton.Configuration.plain()
         c.image = Theme.symbol("xmark", size: 16, weight: .semibold)
         c.baseForegroundColor = UIColor { $0.userInterfaceStyle == .dark ? .white : UIColor(white: 0.25, alpha: 1) }
-        c.background.backgroundColor = fieldFill
+        c.background.backgroundColor = .clear
         c.background.strokeColor = Theme.Color.panelBorder
         c.background.strokeWidth = 1 / UIScreen.main.scale
         c.background.cornerRadius = Self.fieldHeight / 2
@@ -192,7 +206,11 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         // (The hairline comes and goes with the fill, as the sheet opens from the bar.)
         let edge = Theme.Color.panelBorder.resolvedColor(with: traitCollection)
         fieldBox.layer.borderColor = p <= 0.01 ? UIColor.clear.cgColor : edge.withAlphaComponent(edge.cgColor.alpha * p).cgColor
-        fieldBox.backgroundColor = p <= 0.01 ? .clear : fieldFill.resolvedColor(with: traitCollection).withAlphaComponent(
+        // Fully open, the frost is the bar. On the way there a plain fill stands in for it (a blur
+        // can't be faded), and nothing is under the bar to blur yet.
+        let open = p >= 0.99
+        fieldFrost.isHidden = !open
+        fieldBox.backgroundColor = open || p <= 0.01 ? .clear : fieldFill.resolvedColor(with: traitCollection).withAlphaComponent(
             fieldFill.resolvedColor(with: traitCollection).cgColor.alpha * p)
         table.alpha = p
         applyInsets()
