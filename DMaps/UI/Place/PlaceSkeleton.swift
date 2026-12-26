@@ -25,7 +25,7 @@ final class PlaceSkeleton: UIView {
         // The buttons.
         var y = 2 * line + Theme.Space.xs + Theme.Space.l
         var x = g
-        for width in [CGFloat(138), 98, 112] {
+        for width in [DirectionsButton.width, Theme.Size.control, Theme.Size.control, Theme.Size.control] {
             let at = CGRect(x: x, y: y, width: width, height: Theme.Size.control)
             add(nil) { _ in at }
             x += width + Theme.Space.s
