@@ -52,6 +52,10 @@ enum Theme {
 
         /// Muted palette used for user labels. Gmail colors are mapped onto the nearest of these
         /// so labels never shout.
+        /// The fill of the boxes and round buttons on a page: the look of the bar's buttons (a shade
+        /// off the sheet, inside a hairline), without a live blur behind every one of them.
+        static let panel = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0, alpha: 0.14) : UIColor(white: 1, alpha: 0.55) }
+        static let panelBorder = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.14) : UIColor(white: 0, alpha: 0.08) }
         /// The one yellow for stars: ratings, a saved place, the saved-places button.
         static let star = UIColor.systemYellow
         static let labelPalette: [UIColor] = [
@@ -235,4 +239,19 @@ enum Haptics {
     static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     static func select() { UISelectionFeedbackGenerator().selectionChanged() }
     static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+}
+
+/// A box in the page's panel style: the fill and a hairline border, which follows light and dark.
+class PanelView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = Theme.Color.panel
+        layer.cornerRadius = Theme.Radius.m
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1 / UIScreen.main.scale
+        border()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PanelView, _) in self.border() }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    private func border() { layer.borderColor = Theme.Color.panelBorder.resolvedColor(with: traitCollection).cgColor }
 }

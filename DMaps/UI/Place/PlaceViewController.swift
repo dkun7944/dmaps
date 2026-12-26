@@ -769,19 +769,52 @@ final class PlaceViewController: UIViewController, SheetPage {
             ask.source = MKMapItem.forCurrentLocation()
             ask.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
             ask.transportType = how.kind
-            let eta = try? await MKDirections(request: ask).calculateETA()
+            #if DEBUG
+            // DMAPS_ETA=<seconds>: that time, without asking Apple (which stops answering a simulator
+            // that has asked a lot).
+            let fake = ProcessInfo.processInfo.environment["DMAPS_ETA"].flatMap(Double.init)
+            let eta = fake != nil ? fake : await Self.travelTime(ask)
+            #else
+            let eta = await Self.travelTime(ask)
+            #endif
             #if DEBUG
             // DMAPS_SLOW=<seconds>: the time comes late, to watch the bar that waits for it.
             if let w = ProcessInfo.processInfo.environment["DMAPS_SLOW"].flatMap(Double.init) { try? await Task.sleep(for: .seconds(w)) }
             #endif
             guard !Task.isCancelled else { return }
-            if let eta { Self.times[key] = eta.expectedTravelTime } else { Self.untimed.insert(key) }
+            if let eta { Self.times[key] = eta } else {
+                Self.untimed.insert(key)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 45) { Self.untimed.remove(key) }
+            }
             guard let self, self.timingKey == key else { return }
             self.timingKey = nil
             if self.travelKey == key { self.updateDirections() }
         }
     }
     private var timingKey: String?
+
+    /// Apple's time for a trip, or nil if it has none, or hasn't answered in five seconds. (It
+    /// sometimes never answers at all, with too many asked in a minute for one, and cancelling the
+    /// request doesn't end the wait either: so the wait is ended here.) Asked again another time.
+    private static func travelTime(_ ask: MKDirections.Request) async -> TimeInterval? {
+        await withCheckedContinuation { (done: CheckedContinuation<TimeInterval?, Never>) in
+            let directions = MKDirections(request: ask)
+            let answered = LockedBox(false)
+            func finish(_ t: TimeInterval?) {
+                var first = false
+                answered.change { if !$0 { $0 = true; first = true } }
+                if first { done.resume(returning: t) }
+            }
+            directions.calculateETA { response, error in
+                if let error { debugMark("eta failed: \(error.localizedDescription)") }
+                finish(response?.expectedTravelTime)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                if !answered.value { debugMark("eta: no answer"); directions.cancel() }
+                finish(nil)
+            }
+        }
+    }
 
     private static func timeText(_ seconds: TimeInterval) -> String {
         let m = max(1, Int((seconds / 60).rounded()))
@@ -815,7 +848,9 @@ final class PlaceViewController: UIViewController, SheetPage {
     static func roundButton(_ name: String, symbol: String, action: @escaping () -> Void) -> UIButton {
         var c = UIButton.Configuration.filled()
         c.image = Theme.symbol(symbol, size: 16, weight: .semibold)
-        c.baseBackgroundColor = Theme.Color.wash
+        c.baseBackgroundColor = Theme.Color.panel
+        c.background.strokeColor = Theme.Color.panelBorder
+        c.background.strokeWidth = 1 / UIScreen.main.scale
         c.baseForegroundColor = Theme.Color.textPrimary
         c.cornerStyle = .capsule
         c.contentInsets = .zero
@@ -828,10 +863,7 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     /// A box on the faint fill, like the hours' table, with what's in it set in from its edges.
     static func card(_ content: UIView) -> UIView {
-        let v = UIView()
-        v.backgroundColor = Theme.Color.wash
-        v.layer.cornerRadius = Theme.Radius.m
-        v.layer.cornerCurve = .continuous
+        let v = PanelView()
         content.translatesAutoresizingMaskIntoConstraints = false
         v.addSubview(content)
         let pad = Theme.Space.m
@@ -895,7 +927,9 @@ final class PlaceViewController: UIViewController, SheetPage {
         c.imageColorTransformer = UIConfigurationColorTransformer { _ in Theme.Color.textTertiary }
         let pad = Theme.Space.m
         c.contentInsets = NSDirectionalEdgeInsets(top: pad, leading: pad, bottom: pad, trailing: pad)
-        c.background.backgroundColor = Theme.Color.wash
+        c.background.backgroundColor = Theme.Color.panel
+        c.background.strokeColor = Theme.Color.panelBorder
+        c.background.strokeWidth = 1 / UIScreen.main.scale
         c.background.cornerRadius = Theme.Radius.m
         let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
             UIPasteboard.general.string = address
@@ -979,24 +1013,40 @@ final class DirectionsButton: UIButton {
         fill.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         bar.addSubview(fill)
         bar.alpha = 0
-        for v in [icon, words, bar] {
+        for v in [icon, bar] {
             v.isUserInteractionEnabled = false
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
+        // The words are placed by hand (see layoutSubviews), outside any animation.
+        words.isUserInteractionEnabled = false
+        addSubview(words)
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Theme.Size.control),
             wide,
             iconWide,
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.margin),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            words.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
-            words.centerYAnchor.constraint(equalTo: centerYAnchor),
-            bar.leadingAnchor.constraint(equalTo: words.leadingAnchor),
+            bar.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
             bar.centerYAnchor.constraint(equalTo: centerYAnchor),
             bar.widthAnchor.constraint(equalToConstant: Self.barWidth),
             bar.heightAnchor.constraint(equalToConstant: 11),
         ])
+    }
+
+    /// The words sit in one spot, at their own size, and are put there without animation: when the
+    /// button's width was animated they came sliding in with it. All they ever do is fade.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        placeWords()
+    }
+
+    private func placeWords() {
+        UIView.performWithoutAnimation {
+            let size = words.intrinsicContentSize
+            let x = Self.margin + iconWide.constant + Self.gap
+            words.frame = CGRect(x: x, y: ((bounds.height - size.height) / 2).rounded(), width: ceil(size.width), height: size.height)
+        }
     }
 
     override func didMoveToWindow() {
@@ -1058,10 +1108,8 @@ final class DirectionsButton: UIButton {
         }
         let wasWaiting = waiting
         waiting = false
-        UIView.performWithoutAnimation {
-            words.text = text
-            words.sizeToFit()
-        }
+        words.text = text
+        placeWords()
         settle()
         guard animated, wasWaiting, !first else {
             words.alpha = 1

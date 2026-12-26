@@ -40,10 +40,7 @@ final class HoursView: UIView {
         super.init(frame: .zero)
         let pad = Self.pad
 
-        let card = UIView()
-        card.backgroundColor = Self.ground
-        card.layer.cornerRadius = Theme.Radius.m
-        card.layer.cornerCurve = .continuous
+        let card = PanelView()
         let table = UIStackView()
         table.axis = .vertical
         // Google lists Monday first; Calendar's weekday is 1 = Sunday.
