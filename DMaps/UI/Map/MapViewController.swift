@@ -137,6 +137,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                     let c = item.placemark.coordinate
                     debugMark("DMAPS_APPLE: \(item.name ?? "") \(c.latitude),\(c.longitude)")
                     self.map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 500, longitudinalMeters: 500), animated: false)
+                    // DMAPS_APPLE_ROW=1: as one of Apple's rows in a search's results, rather than its pin.
+                    if ProcessInfo.processInfo.environment["DMAPS_APPLE_ROW"] != nil, let p = ApplePlaces.place(item) {
+                        self.open(p, centered: true)
+                        return
+                    }
                     self.openApple(ApplePOI(key: "a:debug|\(item.name ?? "")", name: item.name ?? "", coordinate: c, category: item.pointOfInterestCategory))
                     // DMAPS_CARD=1: and then Apple's card for it.
                     if ProcessInfo.processInfo.environment["DMAPS_CARD"] != nil {
@@ -233,7 +238,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 async let wide = PlacesAPI.isDemo ? nil : try? PlacesAPI.search(q, in: region, around: true)
                 let inView = try await PlacesAPI.search(q, in: region)
                 let google = Self.withNamed(inView, from: await wide ?? [], for: q)
-                let places = ApplePlaces.merged(google, with: await apple, for: q)
+                let places = await Self.resolved(ApplePlaces.merged(google, with: await apple, for: q))
                 guard !Task.isCancelled, let self else { return }
                 // The top rows' photos start loading before the rows are even laid out.
                 PlaceCell.warm(Array(places.prefix(4)))
@@ -365,7 +370,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         if ApplePlaces.isApple(place) {
             find = Task { await Self.google(named: place.name, at: place.coordinate) ?? place }
         }
-        s.openPlace(place, finding: find, fromMap: fromMap)
+        // (While it's looked up the page has only the name: Apple's picture of the street isn't
+        // shown first and then swapped for Google's photos.)
+        var shown = place
+        if find != nil { shown.photos = [] }
+        s.openPlace(shown, finding: find, fromMap: fromMap)
         keepVisible(place.coordinate, centered: true)
     }
 
@@ -411,6 +420,35 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// A request that fails is made once more: a failure isn't "Google doesn't have it".
     private static func google(for a: ApplePOI) async -> Place? { await google(named: a.name, at: a.coordinate) }
 
+    /// A search's results with each of Apple's places swapped for the Google place it is, where
+    /// Google has it: Google's answer to the search itself is twenty places at the most, and leaves
+    /// out plenty that it does list. All looked up at once; one that takes over two seconds stays
+    /// Apple's for now (and is looked up again when it's opened).
+    private static func resolved(_ places: [Place]) async -> [Place] {
+        let apples = places.filter { ApplePlaces.isApple($0) }
+        guard !apples.isEmpty else { return places }
+        let found = LockedBox<[String: Place]>([:])
+        let looking = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for a in apples {
+                    group.addTask {
+                        if let g = await google(named: a.name, at: a.coordinate) { found.change { $0[a.id] = g } }
+                    }
+                }
+            }
+        }
+        let limit = Task { try? await Task.sleep(for: .seconds(2)); looking.cancel() }
+        await looking.value
+        limit.cancel()
+        let swaps = found.value
+        var seen = Set(places.filter { !ApplePlaces.isApple($0) }.map(\.id))
+        return places.compactMap { p in
+            guard ApplePlaces.isApple(p), let g = swaps[p.id] else { return p }
+            // (Google had it in its answer after all, under a name too different to tell: once is enough.)
+            return seen.insert(g.id).inserted ? g : nil
+        }
+    }
+
     private static func google(named name: String, at coordinate: CLLocationCoordinate2D) async -> Place? {
         struct Spot { var name: String; var coordinate: CLLocationCoordinate2D }
         let a = Spot(name: name, coordinate: coordinate)
@@ -426,7 +464,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             return []
         }
         func pick(_ found: [Place], within: Double) -> Place? {
-            found.filter { far($0) < within && NameMatch.score(a.name, $0.name) >= NameMatch.enough }
+            // Right at the spot, a name that's only partly the same will do ("OS" / "OS NYC"). Further
+            // off than a few doors it has to be all but the same: "Sushi" was taken for "Red Coral
+            // Sushi Omakase" a block away, "Tompkins Square Partners" for the park.
+            func need(_ d: Double) -> Double { d < 40 ? 0.5 : d < 80 ? NameMatch.enough : 0.9 }
+            return found.filter { far($0) < within && NameMatch.score(a.name, $0.name) >= need(far($0)) }
                 .max { (NameMatch.score(a.name, $0.name), -far($0)) < (NameMatch.score(a.name, $1.name), -far($1)) }
         }
         let close = await ask(160, around: false)
@@ -920,4 +962,13 @@ enum Recents {
         list.insert(q, at: 0)
         UserDefaults.standard.set(Array(list.prefix(8)), forKey: key)
     }
+}
+
+/// A value shared between tasks, behind a lock.
+final class LockedBox<T>: @unchecked Sendable {
+    private var held: T
+    private let lock = NSLock()
+    init(_ v: T) { held = v }
+    var value: T { lock.lock(); defer { lock.unlock() }; return held }
+    func change(_ f: (inout T) -> Void) { lock.lock(); f(&held); lock.unlock() }
 }
