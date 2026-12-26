@@ -138,7 +138,7 @@ enum Theme {
         // Stars are all the one drawn here (the map pins' star), not the system's.
         if name.hasPrefix("star") {
             let heavy = [.semibold, .bold, .heavy, .black].contains(weight)
-            return star(size: size * 1.2, filled: name.hasSuffix(".fill"), slashed: name.contains(".slash"), line: size * (heavy ? 0.115 : 0.095))
+            return star(size: size * 1.42, filled: name.hasSuffix(".fill"), slashed: name.contains(".slash"), line: size * (heavy ? 0.115 : 0.095))
         }
         return UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))
     }

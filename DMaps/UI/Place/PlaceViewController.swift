@@ -398,7 +398,11 @@ final class PlaceViewController: UIViewController, SheetPage {
             // Not found: only then the words.
             meta.attributedText = lookup == .pending ? note(" ") : nil
             status.attributedText = note(lookup == .pending ? " " : "No details for this place on Google Maps")
-            if lookup == .missing { actions.addArrangedSubview(directionsButton()) }
+            if lookup == .missing {
+                let b = directionsButton()
+                (b as? DirectionsButton)?.show(symbol: "arrow.triangle.turn.up.right.diamond.fill", text: "Directions", animated: false) {}
+                actions.addArrangedSubview(b)
+            }
             clearDetails()
             if lookup == .pending { skeleton.show(animated: view.window != nil) } else { skeleton.hide(animated: true) }
             return
@@ -406,16 +410,11 @@ final class PlaceViewController: UIViewController, SheetPage {
         skeleton.hide(animated: view.window != nil)
         // The buttons: each is made once and kept (by what it does), so one that's showing never
         // blinks when the rest of the page is filled in.
-        // Directions come once their time is known (or can't be had), so the button never shows
-        // one thing and then turns into another.
-        var wanted: [(id: String, make: () -> UIButton)] = []
-        directionsPlace = directionsReady ? place.id : nil
-        if directionsReady { wanted.append(("directions", { [unowned self] in self.directionsButton() })) }
+        var wanted: [(id: String, make: () -> UIButton)] = [("directions", { [unowned self] in self.directionsButton() })]
         wanted.append(("save", { [unowned self] in
             Self.roundButton("Save", symbol: "star") { [weak self] in
                 guard let self else { return }
-                let now = Favorites.shared.toggle(self.place)
-                Toast.show(now ? "Saved" : "Removed from Saved", symbol: now ? "star.fill" : "star.slash.fill", in: self.view)
+                _ = Favorites.shared.toggle(self.place)
                 self.render(fading: true)
             }
         }))
@@ -680,16 +679,11 @@ final class PlaceViewController: UIViewController, SheetPage {
     /// The way there last chosen, and how long it takes: a tap goes straight to those directions,
     /// and a long press offers the other ways (the one picked is then the one remembered).
     private func directionsButton() -> UIButton {
-        let b = makePrimaryPillButton(title: "Directions", symbol: Travel.chosen.symbol) { [weak self] in
+        let b = DirectionsButton { [weak self] in
             guard let self else { return }
             self.go(Travel.chosen)
         }
-        b.layer.shadowOpacity = 0
         b.accessibilityLabel = "Directions"
-        let look = directionsLook
-        b.configuration?.title = look.title
-        b.configuration?.image = Theme.symbol(look.symbol, size: 15, weight: .semibold)
-        b.accessibilityHint = look.symbol
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(directionsHeld(_:)))
         hold.minimumPressDuration = 0.3
         b.addGestureRecognizer(hold)
@@ -756,35 +750,17 @@ final class PlaceViewController: UIViewController, SheetPage {
     /// just says "Directions".
     private static var untimed: Set<String> = []
     private var travelKey: String { "\(place.id)|\(Travel.chosen.kind.rawValue)" }
-    private var directionsReady: Bool {
-        PlacesAPI.isDemo || Self.times[travelKey] != nil || Self.untimed.contains(travelKey)
-            || directionsPlace == place.id
-    }
-    /// The place the button is up for: it stays up while another way's time is fetched.
-    private var directionsPlace: String?
-    private var directionsLook: (title: String, symbol: String) {
-        guard let t = Self.times[travelKey] else { return ("Directions", "arrow.triangle.turn.up.right.diamond.fill") }
-        return (Self.timeText(t), Travel.chosen.symbol)
-    }
 
-    /// The button says the chosen way and its time, once Apple has worked it out. (After another
-    /// way is picked it keeps saying the old one until the new time is in.)
+    /// The button shows the chosen way's symbol at once, with a bar where its time will be until
+    /// Apple has worked that out.
     private func updateDirections() {
         let how = Travel.chosen, key = travelKey
-        let known = Self.times[key] != nil || Self.untimed.contains(key)
-        if known, let b = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "directions" }) as? UIButton {
-            let look = directionsLook
-            if b.configuration?.title != look.title || b.accessibilityHint != look.symbol {
-                UIView.transition(with: b, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
-                    b.configuration?.title = look.title
-                    b.configuration?.image = Theme.symbol(look.symbol, size: 15, weight: .semibold)
-                    b.accessibilityHint = look.symbol
-                }
-                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
-                               options: [.allowUserInteraction]) { self.actions.superview?.layoutIfNeeded() }
-            }
+        let known = Self.times[key] != nil || Self.untimed.contains(key) || PlacesAPI.isDemo
+        if let b = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "directions" }) as? DirectionsButton {
+            let text = Self.times[key].map(Self.timeText) ?? (known ? "Directions" : nil)
+            b.show(symbol: how.symbol, text: text, animated: b.window != nil) { [weak self] in self?.actions.superview?.layoutIfNeeded() }
         }
-        guard !known, !PlacesAPI.isDemo, timingKey != key else { return }
+        guard !known, timingKey != key else { return }
         timing?.cancel()
         timingKey = key
         let to = place.coordinate
@@ -794,12 +770,15 @@ final class PlaceViewController: UIViewController, SheetPage {
             ask.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
             ask.transportType = how.kind
             let eta = try? await MKDirections(request: ask).calculateETA()
+            #if DEBUG
+            // DMAPS_SLOW=<seconds>: the time comes late, to watch the bar that waits for it.
+            if let w = ProcessInfo.processInfo.environment["DMAPS_SLOW"].flatMap(Double.init) { try? await Task.sleep(for: .seconds(w)) }
+            #endif
             guard !Task.isCancelled else { return }
             if let eta { Self.times[key] = eta.expectedTravelTime } else { Self.untimed.insert(key) }
-            guard let self, self.travelKey == key else { return }
+            guard let self, self.timingKey == key else { return }
             self.timingKey = nil
-            // The button comes in now (the others slide over for it), or changes what it says.
-            if self.lookup == .none { self.render(fading: true) }
+            if self.travelKey == key { self.updateDirections() }
         }
     }
     private var timingKey: String?
@@ -959,5 +938,77 @@ final class PlaceViewController: UIViewController, SheetPage {
             l.numberOfLines = l.numberOfLines == 0 ? 5 : 0
             self.view.layoutIfNeeded()
         }
+    }
+}
+
+/// The directions button: the way of going's symbol and how long it takes. Until the time is known
+/// a bar stands where it will be, and the button is already the width it will most likely have.
+final class DirectionsButton: UIButton {
+    private let bar = UIView()
+    private var symbol = ""
+    private var text: String?
+    /// Stands in for the time, to keep its room: about as wide as "12 min".
+    private static let blank = String(repeating: "\u{2007}", count: 4)
+
+    convenience init(action: @escaping () -> Void) {
+        var c = UIButton.Configuration.filled()
+        c.imagePadding = 7
+        c.baseBackgroundColor = Theme.Color.accent
+        c.baseForegroundColor = .white
+        c.cornerStyle = .capsule
+        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 20)
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = Theme.Font.bodyStrong; return a }
+        c.title = Self.blank
+        self.init(configuration: c, primaryAction: UIAction { _ in Haptics.tap(); action() })
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: Theme.Size.control).isActive = true
+        // The width of a short time ("6 min"), so the button doesn't change size when one comes.
+        widthAnchor.constraint(greaterThanOrEqualToConstant: 104).isActive = true
+        bar.backgroundColor = UIColor(white: 1, alpha: 0.45)
+        bar.layer.cornerRadius = 4
+        bar.isUserInteractionEnabled = false
+        bar.alpha = 0
+        addSubview(bar)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let t = titleLabel, text == nil || bar.alpha > 0 else { return }
+        // Where the time's text will sit, the height of its small letters.
+        let h: CGFloat = 11
+        bar.frame = CGRect(x: t.frame.minX, y: bounds.midY - h / 2, width: max(0, t.frame.width), height: h)
+    }
+
+    /// `text` nil: not known yet. `layout`: lays out whatever the button stands in, inside an
+    /// animation, for when it gets wider or narrower.
+    func show(symbol: String, text: String?, animated: Bool, layout: @escaping () -> Void) {
+        guard symbol != self.symbol || text != self.text || configuration?.image == nil else { return }
+        let loaded = self.text == nil && text != nil
+        self.symbol = symbol
+        self.text = text
+        let change = {
+            self.configuration?.image = Theme.symbol(symbol, size: 15, weight: .semibold)
+            self.configuration?.title = text ?? Self.blank
+        }
+        if text == nil {
+            UIView.performWithoutAnimation { change(); self.layoutIfNeeded() }
+            bar.layer.removeAllAnimations()
+            bar.alpha = 1
+            PlaceSkeleton.breathe(bar.layer)
+            setNeedsLayout()
+            return
+        }
+        guard animated else {
+            change()
+            bar.layer.removeAllAnimations()
+            bar.alpha = 0
+            return
+        }
+        // The time comes up through the bar as the bar goes, and the button takes its width.
+        UIView.transition(with: self, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
+        UIView.animate(withDuration: loaded ? 0.16 : 0, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.bar.alpha = 0 } completion: { _ in
+            self.bar.layer.removeAnimation(forKey: "breathe")
+        }
+        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.allowUserInteraction], animations: layout)
     }
 }
