@@ -359,7 +359,13 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let s = showSheet()
         if let current = s.nav.topViewController as? PlaceViewController, current.place.id == place.id { return }
         placeLayer.select(.ours(place))
-        s.openPlace(place, fromMap: fromMap)
+        // One of Apple's from a search (Google's own results for the search didn't have it): Google
+        // may still list it, under its name. The page opens with Apple's and fills in if so.
+        var find: Task<Place?, Never>?
+        if ApplePlaces.isApple(place) {
+            find = Task { await Self.google(named: place.name, at: place.coordinate) ?? place }
+        }
+        s.openPlace(place, finding: find, fromMap: fromMap)
         keepVisible(place.coordinate, centered: true)
     }
 
@@ -403,7 +409,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// door. Failing that, the first answer if it's on the very spot (the two sometimes call a
     /// place by quite different names).
     /// A request that fails is made once more: a failure isn't "Google doesn't have it".
-    private static func google(for a: ApplePOI) async -> Place? {
+    private static func google(for a: ApplePOI) async -> Place? { await google(named: a.name, at: a.coordinate) }
+
+    private static func google(named name: String, at coordinate: CLLocationCoordinate2D) async -> Place? {
+        struct Spot { var name: String; var coordinate: CLLocationCoordinate2D }
+        let a = Spot(name: name, coordinate: coordinate)
         let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
         func far(_ p: Place) -> Double { here.distance(from: CLLocation(latitude: p.latitude, longitude: p.longitude)) }
         func ask(_ meters: Double, around: Bool) async -> [Place] {

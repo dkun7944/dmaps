@@ -216,6 +216,23 @@ final class FlowUITests: XCTestCase {
         guard let name = ProcessInfo.processInfo.environment["DMAPS_TAP"] else { return }
         launch(["DMAPS_SAVED": "0"])
         pause(4)
+        // With DMAPS_QUERY: that search first, and the row with the name is tapped, not a pin.
+        if let q = ProcessInfo.processInfo.environment["DMAPS_QUERY"] {
+            at(0.5, 0.955).tap(); pause(1.2)
+            app.typeText(q + "\n"); pause(4)
+            at(0.5, 0.75).press(forDuration: 0.05, thenDragTo: at(0.5, 0.2), withVelocity: XCUIGestureVelocity(1200), thenHoldForDuration: 0)
+            pause(1.5)
+            let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            for _ in 0..<8 where !row.isHittable { app.swipeUp(velocity: 600); pause(0.8) }
+            XCTAssert(row.exists && row.isHittable, "no row named \(name)")
+            row.tap()
+            pause(6)
+            // Found on Google: the page isn't the Apple-only one (which offers Apple's own card).
+            XCTAssertFalse(app.buttons["Hours & more"].exists, "opened as an Apple-only place")
+            pause(3)
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.lifetime = .keepAlways; add(shot)
+            return
+        }
         let pin = app.buttons.matching(NSPredicate(format: "identifier == 'pin' AND label BEGINSWITH %@", name)).firstMatch
         XCTAssert(pin.waitForExistence(timeout: 8), "no pin named \(name)")
         pin.tap()
