@@ -41,8 +41,19 @@ struct MapEffectsView: View {
                 .opacity(tint.warm && dark ? 0.06 : 0)
                 .blendMode(.screen)
                 .allowsHitTesting(false))
+            // The dark map as Apple draws it is navy and purple. Most of that is taken out, toward
+            // dark gray: not all of it, so parks, water and blocks still tell apart.
+            .saturation(dark ? Self.darkSaturation : 1)
             .ignoresSafeArea()
     }
+
+    /// How much of the dark map's own color is kept (1: all of it). DEBUG: DMAPS_SAT=<0…1> to try others.
+    private static let darkSaturation: Double = {
+        #if DEBUG
+        if let v = ProcessInfo.processInfo.environment["DMAPS_SAT"].flatMap(Double.init) { return v }
+        #endif
+        return 0.45
+    }()
 }
 
 private struct MapHost: UIViewRepresentable {

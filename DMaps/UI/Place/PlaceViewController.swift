@@ -418,6 +418,10 @@ final class PlaceViewController: UIViewController, SheetPage {
                 self.render(fading: true)
             }
         }))
+        // Sharing: always there, right after saving.
+        wanted.append(("share", { [unowned self] in
+            Self.roundButton("Share", symbol: "square.and.arrow.up") { [weak self] in self?.share() }
+        }))
         // Booking: the place's own booking page if its site has one; else, for a place Google says
         // takes reservations, its page on Google Maps, which has the button.
         // (Each of these is one button whatever it opens: where it goes is looked up when it's
@@ -841,6 +845,30 @@ final class PlaceViewController: UIViewController, SheetPage {
             ]),
             MenuSection(google),
         ]
+    }
+
+    /// The place's link on Google Maps: by Google's id for it, which opens the place itself (in the
+    /// app, for someone who has it); one of Apple's places goes by its name at its spot.
+    private var shareURL: URL? {
+        var c = URLComponents(string: "https://www.google.com/maps/search/")
+        var q = [URLQueryItem(name: "api", value: "1")]
+        if ApplePlaces.isApple(place) {
+            q.append(URLQueryItem(name: "query", value: "\(place.name) \(place.latitude),\(place.longitude)"))
+        } else {
+            q.append(URLQueryItem(name: "query", value: place.name))
+            q.append(URLQueryItem(name: "query_place_id", value: place.id))
+        }
+        c?.queryItems = q
+        return c?.url ?? place.googleMapsURL
+    }
+
+    private func share() {
+        guard let url = shareURL else { return }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let from = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "share" }) {
+            sheet.popoverPresentationController?.sourceView = from
+        }
+        present(sheet, animated: true)
     }
 
     /// A quiet round button for the other actions: just the symbol, on the faint fill. (`name` is
