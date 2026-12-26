@@ -422,7 +422,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// A search's results with each of Apple's places swapped for the Google place it is, where
     /// Google has it: Google's answer to the search itself is twenty places at the most, and leaves
-    /// out plenty that it does list. All looked up at once; one that takes over two seconds stays
+    /// out plenty that it does list. All looked up at once; one that takes over 1.2 seconds stays
     /// Apple's for now (and is looked up again when it's opened).
     private static func resolved(_ places: [Place]) async -> [Place] {
         let apples = places.filter { ApplePlaces.isApple($0) }
@@ -437,7 +437,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 }
             }
         }
-        let limit = Task { try? await Task.sleep(for: .seconds(2)); looking.cancel() }
+        let limit = Task { try? await Task.sleep(for: .milliseconds(1200)); looking.cancel() }
         await looking.value
         limit.cancel()
         let swaps = found.value

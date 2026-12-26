@@ -101,6 +101,8 @@ final class FlowUITests: XCTestCase {
         launch(["DMAPS_SAVED": "0"])
         at(0.5, 0.955).tap(); pause(1.2)
         app.typeText("ramen\n"); pause(3.0)
+        // (The results can take a moment longer: Apple's places among them are looked up on Google first.)
+        _ = app.tables.cells.firstMatch.waitForExistence(timeout: 6); pause(0.5)
         // The list, flicked up (the sheet goes to full first), then on down the list, and back.
         at(0.5, 0.75).press(forDuration: 0.05, thenDragTo: at(0.5, 0.35), withVelocity: XCUIGestureVelocity(1400), thenHoldForDuration: 0)
         pause(1.5)
