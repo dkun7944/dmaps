@@ -86,6 +86,9 @@ enum Theme {
         static let tag = scaled(.caption2, size: 11, weight: .semibold)
         /// Secondary with tabular digits, so times and counts don't jiggle.
         static let secondaryDigits = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular))
+        /// Body with tabular digits (the hours' table).
+        static let bodyDigits = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedDigitSystemFont(ofSize: 16, weight: .regular))
+        static let bodyDigitsStrong = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedDigitSystemFont(ofSize: 16, weight: .semibold))
         static let secondaryDigitsStrong = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedDigitSystemFont(ofSize: 13, weight: .semibold))
 
         private static func scaled(_ style: UIFont.TextStyle, size: CGFloat, weight: UIFont.Weight) -> UIFont {

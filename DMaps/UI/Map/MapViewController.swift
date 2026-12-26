@@ -898,12 +898,15 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 700, longitudinalMeters: 700), animated: false)
     }
 
-    /// Straight-line walking time, for list rows ("6 min walk").
+    /// How far off it is in a straight line, in feet and miles ("400 ft", "0.6 mi"), for list rows
+    /// and the place page. (It used to be a walking time guessed from this distance, which ran well
+    /// short of the real one; the time is now on the directions button, from Apple's routes.)
     func walkText(to place: Place) -> String? {
         guard let here = location.location ?? (PlacesAPI.isDemo ? CLLocation(latitude: DemoPlaces.center.latitude, longitude: DemoPlaces.center.longitude) : nil) else { return nil }
-        let meters = here.distance(from: CLLocation(latitude: place.latitude, longitude: place.longitude)) * 1.25
-        let minutes = max(1, Int((meters / 80).rounded()))
-        return minutes > 60 ? String(format: "%.1f mi", meters / 1609) : "\(minutes) min walk"
+        let meters = here.distance(from: CLLocation(latitude: place.latitude, longitude: place.longitude))
+        let miles = meters / 1609.344
+        if miles < 0.1 { return "\(max(50, Int((meters * 3.28084 / 50).rounded()) * 50)) ft" }
+        return miles < 10 ? String(format: "%.1f mi", miles) : "\(Int(miles.rounded())) mi"
     }
 }
 

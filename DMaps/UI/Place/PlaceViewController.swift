@@ -408,7 +408,7 @@ final class PlaceViewController: UIViewController, SheetPage {
         // blinks when the rest of the page is filled in.
         var wanted: [(id: String, make: () -> UIButton)] = [("directions", { [unowned self] in self.directionsButton() })]
         wanted.append(("save", { [unowned self] in
-            Self.secondaryPill("Save", symbol: "star") { [weak self] in
+            Self.roundButton("Save", symbol: "star") { [weak self] in
                 guard let self else { return }
                 let now = Favorites.shared.toggle(self.place)
                 Toast.show(now ? "Saved" : "Removed from Saved", symbol: now ? "star.fill" : "star.slash.fill", in: self.view)
@@ -421,28 +421,28 @@ final class PlaceViewController: UIViewController, SheetPage {
         // tapped. Made anew for a new link, Reserve blinked when the booking page was found.)
         if bookingURL != nil {
             wanted.append(("reserve", { [unowned self] in
-                Self.secondaryPill("Reserve", symbol: "calendar") { [weak self] in if let u = self?.bookingURL { UIApplication.shared.open(u) } }
+                Self.roundButton("Reserve", symbol: "calendar") { [weak self] in if let u = self?.bookingURL { UIApplication.shared.open(u) } }
             }))
         }
         if place.menuURL != nil {
             wanted.append(("menu", { [unowned self] in
-                Self.secondaryPill("Menu", symbol: "menucard") { [weak self] in if let u = self?.place.menuURL { UIApplication.shared.open(u) } }
+                Self.roundButton("Menu", symbol: "menucard") { [weak self] in if let u = self?.place.menuURL { UIApplication.shared.open(u) } }
             }))
         }
         // One of Apple's places: its hours and photos are only to be had in Apple's own card.
         if ApplePlaces.isApple(place), lookup == .none {
             wanted.append(("applecard", { [unowned self] in
-                Self.secondaryPill("Hours & more", symbol: "clock") { [weak self] in self?.showAppleCard() }
+                Self.roundButton("Hours & more", symbol: "clock") { [weak self] in self?.showAppleCard() }
             }))
         }
         if callURL != nil {
             wanted.append(("call", { [unowned self] in
-                Self.secondaryPill("Call", symbol: "phone") { [weak self] in if let u = self?.callURL { UIApplication.shared.open(u) } }
+                Self.roundButton("Call", symbol: "phone") { [weak self] in if let u = self?.callURL { UIApplication.shared.open(u) } }
             }))
         }
         if place.website != nil {
             wanted.append(("website", { [unowned self] in
-                Self.secondaryPill("Website", symbol: "safari") { [weak self] in if let u = self?.place.website { UIApplication.shared.open(u) } }
+                Self.roundButton("Website", symbol: "safari") { [weak self] in if let u = self?.place.website { UIApplication.shared.open(u) } }
             }))
         }
         var have: [String: UIView] = [:]
@@ -472,18 +472,16 @@ final class PlaceViewController: UIViewController, SheetPage {
         }
         if let star = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "save" }) as? UIButton {
             let saved = Favorites.shared.contains(place)
-            if (star.configuration?.title == "Saved") != saved {
+            if (star.accessibilityValue == "Saved") != saved {
                 let change = {
-                    star.configuration?.title = saved ? "Saved" : "Save"
+                    star.accessibilityValue = saved ? "Saved" : nil
                     star.configuration?.image = Theme.symbol(saved ? "star.fill" : "star", size: 15, weight: .semibold)
                     let tint = saved ? Theme.Color.labelPalette[2] : Theme.Color.textPrimary
                     star.configuration?.imageColorTransformer = UIConfigurationColorTransformer { _ in tint }
                 }
                 if fading, !added.contains(star) {
-                    // The star fills in place; the buttons after it slide over as the word gets longer.
+                    // The star fills in place.
                     UIView.transition(with: star, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
-                    UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
-                                   options: [.allowUserInteraction]) { self.actions.superview?.layoutIfNeeded() }
                 } else {
                     change()
                 }
@@ -509,6 +507,7 @@ final class PlaceViewController: UIViewController, SheetPage {
             UIView.animate(withDuration: 0.2, delay: 0.06, options: [.curveEaseOut, .allowUserInteraction]) { added.forEach { $0.alpha = 1 } }
         }
 
+        updateDirections()
         fillDetails(animated: fading)
     }
 
@@ -551,7 +550,6 @@ final class PlaceViewController: UIViewController, SheetPage {
         // with the line Google asks for under them.
         let ai = [place.summary == nil ? place.aiSummary : nil, place.reviewSummary].compactMap { $0 }
         if !ai.isEmpty {
-            let credit = place.aiCredit ?? "Summarized by Google's AI"
             wanted.append(("ai:" + ai.joined(separator: "|"), { [unowned self] in
                 let s = UIStackView()
                 s.axis = .vertical
@@ -561,10 +559,7 @@ final class PlaceViewController: UIViewController, SheetPage {
                     l.text = t
                     s.addArrangedSubview(l)
                 }
-                let c = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary, lines: 0)
-                c.text = credit
-                s.addArrangedSubview(c)
-                return self.section("What people say", s)
+                return self.section("What people say", Self.card(s))
             }))
         }
         // One table for all the hours there are: being open first, then the kitchen, happy hour…
@@ -586,8 +581,6 @@ final class PlaceViewController: UIViewController, SheetPage {
         if !place.reviews.isEmpty {
             wanted.append(("reviews:\(Array(place.reviews.prefix(5)).hashValue)", { [unowned self] in self.section("Reviews", self.reviewsView()) }))
         }
-        let credit = footerText
-        wanted.append(("footer:" + credit, { [unowned self] in self.footer(credit) }))
 
         let old = blocks
         // Only what can be seen is worth moving: with the sheet half way up the details are below
@@ -687,57 +680,170 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     // MARK: Actions
 
+    /// The way there last chosen, and how long it takes: a tap goes straight to those directions,
+    /// and a long press offers the other ways (the one picked is then the one remembered).
     private func directionsButton() -> UIButton {
-        let b = makePrimaryPillButton(title: "Directions", symbol: "arrow.triangle.turn.up.right.diamond.fill") {}
+        let b = makePrimaryPillButton(title: "Directions", symbol: Travel.chosen.symbol) { [weak self] in
+            guard let self else { return }
+            self.go(Travel.chosen)
+        }
         b.layer.shadowOpacity = 0
-        b.addAction(UIAction { [weak self, weak b] _ in
-            guard let self, let b else { return }
-            ChromeMenu.present(self.directionsMenu(), from: b)
-        }, for: .touchUpInside)
+        b.accessibilityLabel = "Directions"
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(directionsHeld(_:)))
+        hold.minimumPressDuration = 0.3
+        b.addGestureRecognizer(hold)
         return b
     }
 
-    private func directionsMenu() -> [MenuSection] {
+    @objc private func directionsHeld(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, let b = g.view else { return }
+        Haptics.select()
+        ChromeMenu.present(directionsMenu(), from: b)
+    }
+
+    /// A way of getting there, as the directions button offers them.
+    enum Travel: String, CaseIterable {
+        case walk, transit, drive, google
+
+        static var chosen: Travel {
+            get { UserDefaults.standard.string(forKey: "travel").flatMap(Travel.init(rawValue:)) ?? .walk }
+            set { UserDefaults.standard.set(newValue.rawValue, forKey: "travel") }
+        }
+        var symbol: String {
+            switch self {
+            case .walk: return "figure.walk"
+            case .transit, .google: return "tram.fill"
+            case .drive: return "car.fill"
+            }
+        }
+        var kind: MKDirectionsTransportType {
+            switch self {
+            case .walk: return .walking
+            case .transit, .google: return .transit
+            case .drive: return .automobile
+            }
+        }
+        var appleMode: String {
+            switch self {
+            case .walk: return MKLaunchOptionsDirectionsModeWalking
+            case .transit, .google: return MKLaunchOptionsDirectionsModeTransit
+            case .drive: return MKLaunchOptionsDirectionsModeDriving
+            }
+        }
+    }
+
+    private func go(_ how: Travel) {
+        if how == .google, let url = URL(string: "comgooglemaps://"), UIApplication.shared.canOpenURL(url) {
+            let q = place.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            if let u = URL(string: "comgooglemaps://?daddr=\(q)&center=\(place.latitude),\(place.longitude)&directionsmode=transit") {
+                UIApplication.shared.open(u)
+                return
+            }
+        }
+        if how == .google, let web = place.googleMapsURL { UIApplication.shared.open(web); return }
         let item = MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
         item.name = tappedName ?? place.name
-        func apple(_ mode: String) { item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: mode]) }
+        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: how.appleMode])
+    }
+
+    /// How long each way takes to each place asked about so far (seconds; Apple's own figure, by
+    /// its routes, the same as its Maps shows).
+    private static var times: [String: TimeInterval] = [:]
+    private var timing: Task<Void, Never>?
+
+    /// The button says the chosen way and its time, once Apple has worked it out.
+    private func updateDirections() {
+        guard let b = actions.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "directions" }) as? UIButton else { return }
+        let how = Travel.chosen, key = "\(place.id)|\(how.kind.rawValue)"
+        let title = Self.times[key].map(Self.timeText) ?? "Directions"
+        let symbol = Self.times[key] == nil && how == .walk ? "arrow.triangle.turn.up.right.diamond.fill" : how.symbol
+        if b.configuration?.title != title || b.accessibilityHint != symbol {
+            let change = {
+                b.configuration?.title = title
+                b.configuration?.image = Theme.symbol(symbol, size: 15, weight: .semibold)
+                b.accessibilityHint = symbol
+            }
+            if b.window != nil, b.configuration?.title != nil {
+                UIView.transition(with: b, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
+                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                               options: [.allowUserInteraction]) { self.actions.superview?.layoutIfNeeded() }
+            } else {
+                change()
+            }
+        }
+        guard Self.times[key] == nil, !PlacesAPI.isDemo else { return }
+        timing?.cancel()
+        let to = place.coordinate
+        timing = Task { [weak self] in
+            let ask = MKDirections.Request()
+            ask.source = MKMapItem.forCurrentLocation()
+            ask.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
+            ask.transportType = how.kind
+            guard let eta = try? await MKDirections(request: ask).calculateETA(), !Task.isCancelled else { return }
+            Self.times[key] = eta.expectedTravelTime
+            self?.updateDirections()
+        }
+    }
+
+    private static func timeText(_ seconds: TimeInterval) -> String {
+        let m = max(1, Int((seconds / 60).rounded()))
+        return m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) hr" : "\(m / 60) hr \(m % 60) min"
+    }
+
+    private func directionsMenu() -> [MenuSection] {
+        func pick(_ how: Travel) {
+            Travel.chosen = how
+            updateDirections()
+            go(how)
+        }
         var google: [MenuEntry] = []
         if let url = URL(string: "comgooglemaps://"), UIApplication.shared.canOpenURL(url) {
-            let q = place.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            google.append(MenuEntry(title: "Google Maps", subtitle: "Transit", symbol: "arrow.up.forward.app") { [place] in
-                let u = URL(string: "comgooglemaps://?daddr=\(q)&center=\(place.latitude),\(place.longitude)&directionsmode=transit")!
-                UIApplication.shared.open(u)
-            })
-        } else if let web = place.googleMapsURL {
-            google.append(MenuEntry(title: "Google Maps", subtitle: "In Safari", symbol: "arrow.up.forward.app") {
-                UIApplication.shared.open(web)
-            })
+            google.append(MenuEntry(title: "Google Maps", subtitle: "Transit", symbol: "arrow.up.forward.app") { pick(.google) })
+        } else if place.googleMapsURL != nil {
+            google.append(MenuEntry(title: "Google Maps", subtitle: "In Safari", symbol: "arrow.up.forward.app") { pick(.google) })
         }
         return [
             MenuSection([
-                MenuEntry(title: "Subway", subtitle: "Apple Maps", symbol: "tram") { apple(MKLaunchOptionsDirectionsModeTransit) },
-                MenuEntry(title: "Walk", subtitle: "Apple Maps", symbol: "figure.walk") { apple(MKLaunchOptionsDirectionsModeWalking) },
-                MenuEntry(title: "Drive", subtitle: "Apple Maps", symbol: "car") { apple(MKLaunchOptionsDirectionsModeDriving) },
+                MenuEntry(title: "Subway", subtitle: "Apple Maps", symbol: "tram") { pick(.transit) },
+                MenuEntry(title: "Walk", subtitle: "Apple Maps", symbol: "figure.walk") { pick(.walk) },
+                MenuEntry(title: "Drive", subtitle: "Apple Maps", symbol: "car") { pick(.drive) },
             ]),
             MenuSection(google),
         ]
     }
 
-    /// Quiet capsule for the other actions: surface fill, primary text.
-    static func secondaryPill(_ title: String, symbol: String, tint: UIColor? = nil, action: @escaping () -> Void) -> UIButton {
+    /// A quiet round button for the other actions: just the symbol, on the faint fill. (`name` is
+    /// what it's called, for VoiceOver and the tests.)
+    static func roundButton(_ name: String, symbol: String, action: @escaping () -> Void) -> UIButton {
         var c = UIButton.Configuration.filled()
-        c.title = title
-        c.image = Theme.symbol(symbol, size: 15, weight: .semibold)
-        c.imagePadding = 7
+        c.image = Theme.symbol(symbol, size: 16, weight: .semibold)
         c.baseBackgroundColor = Theme.Color.wash
         c.baseForegroundColor = Theme.Color.textPrimary
         c.cornerStyle = .capsule
-        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 18)
-        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = Theme.Font.bodyStrong; return a }
-        if let tint { c.imageColorTransformer = UIConfigurationColorTransformer { _ in tint } }
+        c.contentInsets = .zero
         let b = UIButton(configuration: c, primaryAction: UIAction { _ in Haptics.tap(); action() })
+        b.accessibilityLabel = name
         b.heightAnchor.constraint(equalToConstant: Theme.Size.control).isActive = true
+        b.widthAnchor.constraint(equalToConstant: Theme.Size.control).isActive = true
         return b
+    }
+
+    /// A box on the faint fill, like the hours' table, with what's in it set in from its edges.
+    static func card(_ content: UIView) -> UIView {
+        let v = UIView()
+        v.backgroundColor = Theme.Color.wash
+        v.layer.cornerRadius = Theme.Radius.m
+        v.layer.cornerCurve = .continuous
+        content.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(content)
+        let pad = Theme.Space.m
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: v.topAnchor, constant: pad),
+            content.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -pad),
+            content.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: pad),
+            content.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -pad),
+        ])
+        return v
     }
 
     // MARK: Sections
@@ -745,7 +851,11 @@ final class PlaceViewController: UIViewController, SheetPage {
     private func section(_ title: String, _ body: UIView) -> UIView {
         let header = UILabel.make(Theme.Font.secondaryStrong, Theme.Color.textTertiary)
         header.text = title.uppercased()
-        let s = BleedStack(arrangedSubviews: [header, body])
+        // Set in a little: it sits over boxes with rounded corners, and flush left it looked off.
+        let nudge = UIStackView(arrangedSubviews: [header])
+        nudge.isLayoutMarginsRelativeArrangement = true
+        nudge.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 0)
+        let s = BleedStack(arrangedSubviews: [nudge, body])
         s.axis = .vertical
         s.spacing = Theme.Space.s
         return s
@@ -780,18 +890,29 @@ final class PlaceViewController: UIViewController, SheetPage {
         c.titleAlignment = .leading
         c.baseForegroundColor = Theme.Color.textPrimary
         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = Theme.Font.body; return a }
+        c.titleLineBreakMode = .byWordWrapping
+        c.image = Theme.symbol("doc.on.doc", size: 15, weight: .medium)
+        c.imagePlacement = .trailing
+        c.imagePadding = Theme.Space.m
+        c.imageColorTransformer = UIConfigurationColorTransformer { _ in Theme.Color.textTertiary }
+        let pad = Theme.Space.m
+        c.contentInsets = NSDirectionalEdgeInsets(top: pad, leading: pad, bottom: pad, trailing: pad)
+        c.background.backgroundColor = Theme.Color.wash
+        c.background.cornerRadius = Theme.Radius.m
         let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
             UIPasteboard.general.string = address
+            Haptics.tap()
             if let v = self?.view { Toast.show("Address copied", symbol: "doc.on.doc.fill", in: v) }
         })
-        b.contentHorizontalAlignment = .leading
+        b.contentHorizontalAlignment = .fill
+        b.accessibilityLabel = "Copy address"
         return b
     }
 
     private func reviewsView() -> UIView {
         let s = UIStackView()
         s.axis = .vertical
-        s.spacing = Theme.Space.l
+        s.spacing = Theme.Space.s
         for r in place.reviews.prefix(5) {
             let head = NSMutableAttributedString(string: String(repeating: "★", count: r.rating) + String(repeating: "☆", count: max(0, 5 - r.rating)),
                                                  attributes: [.foregroundColor: Theme.Color.labelPalette[2], .font: Theme.Font.secondary])
@@ -800,14 +921,16 @@ final class PlaceViewController: UIViewController, SheetPage {
             let top = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary)
             top.attributedText = head
             let body = UILabel.make(Theme.Font.body, Theme.Color.textPrimary, lines: 5)
-            body.text = r.text
+            // Blank lines taken out: the fifth line of five could be one, which left a gap in the box.
+            body.text = r.text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }.joined(separator: "\n")
             let tap = UITapGestureRecognizer(target: self, action: #selector(expand(_:)))
             body.isUserInteractionEnabled = true
             body.addGestureRecognizer(tap)
             let one = UIStackView(arrangedSubviews: [top, body])
             one.axis = .vertical
             one.spacing = Theme.Space.xs
-            s.addArrangedSubview(one)
+            s.addArrangedSubview(Self.card(one))
         }
         return s
     }
@@ -818,19 +941,5 @@ final class PlaceViewController: UIViewController, SheetPage {
             l.numberOfLines = l.numberOfLines == 0 ? 5 : 0
             self.view.layoutIfNeeded()
         }
-    }
-
-    /// Google's terms ask for attribution when their data shows on another map.
-    private var footerText: String {
-        if ApplePlaces.isApple(place) { return "Not on Google Maps. Place data from Apple Maps; the photo is Apple's Look Around." }
-        var text = PlacesAPI.isDemo ? "Sample data" : "Place data and photos from Google"
-        if let author = place.photos.first?.author { text += " · Photo: \(author)" }
-        return text
-    }
-
-    private func footer(_ text: String) -> UIView {
-        let l = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary, lines: 0)
-        l.text = text
-        return l
     }
 }

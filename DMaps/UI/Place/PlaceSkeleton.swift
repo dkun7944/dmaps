@@ -6,7 +6,7 @@ import UIKit
 final class PlaceSkeleton: UIView {
     /// How tall the hours table is (seven rows and the lines between them), as HoursView lays it out.
     static var hoursHeight: CGFloat {
-        7 * (Theme.Font.secondary.lineHeight + 2 * (Theme.Space.s + 2)) + 6 / max(UIScreen.main.scale, 1)
+        7 * (Theme.Font.body.lineHeight + 2 * (Theme.Space.s + 2)) + 6 / max(UIScreen.main.scale, 1)
     }
     private static var line: CGFloat { Theme.Font.secondary.lineHeight }
 

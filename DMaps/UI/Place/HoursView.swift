@@ -51,7 +51,7 @@ final class HoursView: UIView {
         for i in 0..<7 {
             let isToday = i == today
             let ink = isToday ? Theme.Color.textPrimary : Theme.Color.textSecondary
-            let day = UILabel.make(isToday ? Theme.Font.secondaryStrong : Theme.Font.secondary, ink)
+            let day = UILabel.make(isToday ? Theme.Font.bodyStrong : Theme.Font.body, ink)
             day.text = Self.parts(kinds[0].lines, i).day
             let note = UILabel.make(Theme.Font.secondary, Theme.Color.textTertiary)
             note.text = "Holiday hours"
@@ -61,7 +61,7 @@ final class HoursView: UIView {
             left.spacing = Theme.Space.xxs
             left.setContentHuggingPriority(.required, for: .horizontal)
             left.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let time = UILabel.make(isToday ? Theme.Font.secondaryDigitsStrong : Theme.Font.secondaryDigits, ink, lines: 0)
+            let time = UILabel.make(isToday ? Theme.Font.bodyDigitsStrong : Theme.Font.bodyDigits, ink, lines: 0)
             time.textAlignment = .right
             // Drawn at its own size while the row grows or shrinks, not stretched.
             time.contentMode = .topRight
