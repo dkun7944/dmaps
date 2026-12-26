@@ -147,7 +147,7 @@ enum Sprites {
     static func chip(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool = false, star: Bool = false) -> SpriteAtlas.Entry? {
         let warm = warm && closed
         let d = chipSize, pad = shadowPad, side = d + pad * 2
-        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)", size: CGSize(width: side, height: side),
+        return atlas.sprite("chip|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)2", size: CGSize(width: side, height: side),
                             anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
             let outer = CGRect(x: pad, y: pad, width: d, height: d)
             ctx.setShadow(offset: CGSize(width: 0, height: 0.5), blur: 3, color: UIColor(white: 0, alpha: (dark ? 0.45 : 0.3) * (closed ? 0.4 : 1)).cgColor)
@@ -158,18 +158,18 @@ enum Sprites {
             ctx.setAlpha(closed ? fadedEmoji : 1)
             drawEmoji(emoji, size: 10.5, center: CGPoint(x: side / 2, y: side / 2))
             ctx.setAlpha(1)
-            if star { drawStar(ctx, corner: CGPoint(x: side / 2, y: side / 2), of: d / 2, radius: 4.5, dark: dark, closed: closed, warm: warm) }
+            if star { drawStar(ctx, corner: CGPoint(x: side / 2, y: side / 2), of: d / 2, radius: 3.6, dark: dark, closed: closed, warm: warm) }
         }
     }
 
-    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)") }
+    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)2") }
 
     /// Selected: Apple's balloon shape in the same neutral gradient and ring, tip on the place.
     static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> SpriteAtlas.Entry? {
         let warm = warm && closed
         let h = balloonHead, tip = balloonTip, pad: CGFloat = 6
         let size = CGSize(width: h + pad * 2, height: h + tip + pad * 2)
-        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
+        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)2", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
             ctx.translateBy(x: pad, y: pad)
             let path = balloonPath(head: h, tip: tip)
             ctx.saveGState()
@@ -190,7 +190,7 @@ enum Sprites {
             ctx.setAlpha(closed ? fadedEmoji : 1)
             drawEmoji(emoji, size: 18, center: CGPoint(x: h / 2, y: h / 2))
             ctx.setAlpha(1)
-            if star { drawStar(ctx, corner: CGPoint(x: h / 2, y: h / 2), of: h / 2, radius: 6.5, dark: dark, closed: closed, warm: warm) }
+            if star { drawStar(ctx, corner: CGPoint(x: h / 2, y: h / 2), of: h / 2, radius: 5.2, dark: dark, closed: closed, warm: warm) }
         }
     }
 
@@ -354,7 +354,7 @@ enum Sprites {
 
     /// Draws the emoji with its visible pixels centered on `center` (see EmojiFont.inkOffset).
     /// A saved place's mark: a small yellow star on the pin's top right edge, with a border the
-    /// pin's own ring color and width (2pt), so it reads as cut into the ring.
+    /// width of the pin's ring (2pt) in the pin's own fill color.
     private static func drawStar(_ ctx: CGContext, corner c: CGPoint, of r: CGFloat, radius: CGFloat, dark: Bool, closed: Bool, warm: Bool) {
         let at = CGPoint(x: c.x + r * 0.707, y: c.y - r * 0.707)
         let path = CGMutablePath()
@@ -367,7 +367,8 @@ enum Sprites {
         ctx.saveGState()
         ctx.setLineJoin(.round)
         ctx.addPath(path)
-        ctx.setStrokeColor(ring(dark, closed, warm).cgColor)
+        // The border is the pin's own fill (its upper, lighter end: the star sits up there).
+        ctx.setStrokeColor(neutral(dark, closed, warm)[0].cgColor)
         ctx.setLineWidth(4 + 1.2)   // 2pt of border beyond the star's own rounded edge
         ctx.strokePath()
         let yellow = UIColor(red: 1, green: 0.80, blue: 0.10, alpha: 1)
