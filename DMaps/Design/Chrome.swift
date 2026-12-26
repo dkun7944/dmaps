@@ -222,7 +222,10 @@ final class TopBar: UIView {
             w.isActive = true
         }
         title = nil
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Above the empty groups' zero width (which is at .defaultLow): at the same priority the
+        // layout could as well widen an empty group as give the title its room, and at times it did,
+        // squeezing a name into a few letters a line.
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
     }
 
     required init?(coder: NSCoder) { fatalError() }
