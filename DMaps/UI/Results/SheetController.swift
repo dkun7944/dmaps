@@ -127,6 +127,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         setOpenness(0)
         map.view.layoutIfNeeded()
         move(to: .peek, velocity: 0)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.prepareSpare() }
     }
 
@@ -139,7 +140,7 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     /// Search results show on home, under the search bar: back to it, at half height so the pins show.
     func showHome() {
         if nav.topViewController !== home { nav.popToRootViewController(animated: true) }
-        if detent != .medium { setDetent(.medium) }
+        setDetent(.medium)
     }
 
     /// A saved list, on top of home (replacing any place on top of it).
@@ -154,6 +155,35 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     }
 
     func setDetent(_ d: Detent) { move(to: d, velocity: 0) }
+
+    // MARK: Typing
+
+    /// The search field has the keyboard (or is about to): half height is then measured from the
+    /// keyboard's top, not the screen's bottom.
+    var typing = false
+    /// The keyboard's height the last time it was up: known before it comes up again, so the sheet
+    /// goes straight to where it will sit.
+    private var keyboardHeight: CGFloat {
+        get { CGFloat(UserDefaults.standard.double(forKey: "keyboardHeight")).clamped(to: 250...460, or: 346) }
+        set { UserDefaults.standard.set(Double(newValue), forKey: "keyboardHeight") }
+    }
+    /// How much of the sheet shows above the keyboard at half: the search bar and a row and a bit.
+    private static let aboveKeyboard: CGFloat = 150
+
+    @objc private func keyboardChanged(_ n: Notification) {
+        guard let end = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
+              let host = map?.view, end.minY < host.bounds.height - 100, end.height > 200 else { return }
+        let was = keyboardHeight
+        keyboardHeight = end.height
+        if typing, detent == .medium, abs(end.height - was) > 1 { move(to: .medium, velocity: 0) }
+    }
+
+    /// The keyboard went away with the sheet at half: back to plain half if there are results to
+    /// look at, and otherwise up to full (half is only for a search).
+    func typingEnded() {
+        guard nav.topViewController === home, !home.field.isFirstResponder, detent == .medium else { return }
+        move(to: home.hasSearch ? .medium : .large, velocity: 0)
+    }
     /// Down to the bar, carrying on at the speed of the swipe that sent it.
     func drop(velocity: CGFloat) { move(to: .peek, velocity: velocity) }
 
@@ -312,7 +342,11 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         let h = host.bounds.height
         switch d {
         case .large: return host.safeAreaInsets.top + Theme.Space.xs
-        case .medium: return (h * 0.58).rounded()
+        case .medium:
+            let base = (h * 0.58).rounded()
+            // While typing, the search bar and a row or two under it stay clear of the keyboard.
+            guard typing, nav.topViewController === home else { return base }
+            return min(base, h - keyboardHeight - Self.aboveKeyboard)
         case .peek: return h - peekGap - Self.peekHeight
         }
     }
@@ -351,7 +385,8 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
     private func move(to d: Detent, velocity: CGFloat) {
         guard let host = map?.view else { return }
         detent = d
-        if d != .large { nav.view.endEditing(true) }
+        // Typing goes on at half and at full; the bar has no keyboard.
+        if d == .peek || !typing { nav.view.endEditing(true) }
         // Anything still moving stops where it is on screen, and this move carries its speed on.
         let carried = halt()
         let speed = velocity != 0 ? velocity : carried
@@ -603,17 +638,24 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
             let entering = nav.topViewController === home && home.entering
             var target = Detent.allCases.min { abs(top(for: $0) - projected) < abs(top(for: $1) - projected) } ?? .medium
             if entering {
-                // A quarter of the way is enough to go to the other end: a swipe, not a haul.
-                let full = top(for: .large), bar = top(for: .peek), part = (bar - full) * 0.25
-                target = detent == .large ? (projected - full > part ? .peek : .large) : (bar - projected > part ? .large : .peek)
+                // A quarter of the way is enough to go on to the next stop: a swipe, not a haul.
+                // Down from full is all the way to the bar (the search closes); half is where a tap
+                // on the bar puts it, with the keyboard.
+                let full = top(for: .large), bar = top(for: .peek), half = top(for: .medium)
+                switch detent {
+                case .large: target = projected - full > (bar - full) * 0.2 ? .peek : .large
+                case .medium: target = half - projected > (half - full) * 0.25 ? .large : projected - half > (bar - half) * 0.25 ? .peek : .medium
+                case .peek: target = bar - projected < (bar - half) * 0.25 ? .peek : abs(projected - full) < abs(projected - half) ? .large : .medium
+                }
             }
             if entering, target == .peek, home.hasSearch || home.field.isFirstResponder {
                 home.closeSearch(velocity: v)
                 return
             }
             // Down to the bar keeps what's showing: the search stays in the bar, a page shows its header.
+            if entering, target != .peek { typing = true }
             move(to: target, velocity: v)
-            if entering, target == .large, !home.field.isFirstResponder { home.focus() }
+            if entering, target != .peek, !home.field.isFirstResponder { home.focus() }
         default: break
         }
     }
@@ -778,4 +820,9 @@ final class SheetView: UIView {
 
         required init?(coder: NSCoder) { fatalError() }
     }
+}
+
+private extension CGFloat {
+    /// Itself if it's within the range, and otherwise the fallback (a value never stored, say).
+    func clamped(to r: ClosedRange<CGFloat>, or fallback: CGFloat) -> CGFloat { r.contains(self) ? self : fallback }
 }

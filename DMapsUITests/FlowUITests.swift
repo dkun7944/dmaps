@@ -174,14 +174,14 @@ final class FlowUITests: XCTestCase {
         launch(["DMAPS_SAVED": "0"])
         let h = app.windows.firstMatch.frame.height
         let field = app.textFields.firstMatch
-        // Pulled up part of the way and let go: it isn't left at half.
+        // Pulled up part of the way and let go: half only with the keyboard (a search begun).
         at(0.5, 0.955).press(forDuration: 0.05, thenDragTo: at(0.5, 0.55), withVelocity: XCUIGestureVelocity(300), thenHoldForDuration: 0.5)
         pause(1.5)
-        let y = field.frame.midY
-        XCTAssert(y > h * 0.85 || y < h * 0.2, "left half way with no search: field at \(y / h)")
+        XCTAssert(field.frame.midY > h * 0.85 || app.keyboards.count > 0, "left open with no search: field at \(field.frame.midY / h)")
         // Pulled all the way: full, and typing.
-        if y > h * 0.85 {
-            at(0.5, 0.955).press(forDuration: 0.05, thenDragTo: at(0.5, 0.2), withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.3)
+        if field.frame.midY > h * 0.2 {
+            let y = field.frame.midY / h
+            at(0.5, y).press(forDuration: 0.05, thenDragTo: at(0.5, 0.1), withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.3)
             pause(1.5)
         }
         XCTAssert(field.frame.midY < h * 0.2, "not full")
@@ -191,6 +191,13 @@ final class FlowUITests: XCTestCase {
         pause(1.8)
         XCTAssert(field.frame.midY > h * 0.85, "swipe down didn't close: field at \(field.frame.midY / h)")
         XCTAssertEqual(app.keyboards.count, 0)
+        // A tap on the bar: half, with the bar clear of the keyboard.
+        at(0.5, 0.955).tap(); pause(1.5)
+        XCTAssert(app.keyboards.count > 0, "no keyboard after a tap")
+        XCTAssert(field.frame.midY > h * 0.3, "tap went to full: \(field.frame.midY / h)")
+        XCTAssert(field.frame.maxY < app.keyboards.firstMatch.frame.minY - 20, "keyboard over the bar: field \(field.frame.maxY), keyboard \(app.keyboards.firstMatch.frame.minY)")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.lifetime = .keepAlways; add(shot)
+        app.buttons["Cancel"].firstMatch.tap(); pause(1.2)
         // A search: results at half. Up to full, pick one: the place opens at half.
         at(0.5, 0.955).tap(); pause(1.2)
         app.typeText("ramen\n"); pause(3.0)

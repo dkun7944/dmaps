@@ -135,11 +135,11 @@ final class SpriteAtlas {
 /// How each kind of mark is drawn. Sizes are in points.
 enum Sprites {
     static let chipSize: CGFloat = 24        // our resting pins
-    static let balloonHead: CGFloat = 40     // selected
+    static let balloonHead: CGFloat = 52     // selected
     /// From the bottom of the head down to the place: the point, a gap, and half the dot.
-    static let balloonTip: CGFloat = 14
-    static let balloonPoint: CGFloat = 6
-    static let balloonDot: CGFloat = 9
+    static let balloonTip: CGFloat = 18
+    static let balloonPoint: CGFloat = 8
+    static let balloonDot: CGFloat = 12
     static let labelFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
     static let labelWidth: CGFloat = 110
     /// Room around a pin for its shadow: a soft one, the same on every side.
@@ -167,15 +167,15 @@ enum Sprites {
         }
     }
 
-    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)10") }
+    static func hasBalloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> Bool { atlas.has("balloon|\(emoji)|\(dark)|\(closed)|\(warm && closed)|\(star)11") }
 
     /// Selected, in the shape Apple's map uses: a round head with a small point under it, and
     /// below the point, apart from it, a dot on the place itself. Our ring, fill and shadow.
     static func balloon(_ atlas: SpriteAtlas, emoji: String, dark: Bool, closed: Bool, warm: Bool, star: Bool = false) -> SpriteAtlas.Entry? {
         let warm = warm && closed
-        let h = balloonHead, tip = balloonTip, pad: CGFloat = 12, dot = balloonDot
+        let h = balloonHead, tip = balloonTip, pad: CGFloat = 14, dot = balloonDot
         let size = CGSize(width: h + pad * 2, height: h + tip + dot / 2 + pad * 2)
-        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)10", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
+        return atlas.sprite("balloon|\(emoji)|\(dark)|\(closed)|\(warm)|\(star)11", size: size, anchor: CGPoint(x: size.width / 2, y: pad + h + tip)) { ctx in
             ctx.translateBy(x: pad, y: pad)
             let ringColor = ring(dark, closed, warm).cgColor
             let spot = CGRect(x: h / 2 - dot / 2, y: h + tip - dot / 2, width: dot, height: dot)
@@ -194,9 +194,9 @@ enum Sprites {
             ctx.setFillColor((neutral(dark, closed, warm).first ?? .gray).cgColor)
             ctx.fillEllipse(in: spot.insetBy(dx: 2, dy: 2))
             ctx.setAlpha(closed ? fadedEmoji : 1)
-            drawEmoji(emoji, size: 18, center: CGPoint(x: h / 2, y: h / 2))
+            drawEmoji(emoji, size: 23.5, center: CGPoint(x: h / 2, y: h / 2))
             ctx.setAlpha(1)
-            if star { drawStar(ctx, corner: CGPoint(x: h / 2, y: h / 2), of: h / 2, radius: 5.2, dark: dark, closed: closed, warm: warm) }
+            if star { drawStar(ctx, corner: CGPoint(x: h / 2, y: h / 2), of: h / 2, radius: 6.8, dark: dark, closed: closed, warm: warm) }
         }
     }
 
@@ -403,9 +403,10 @@ enum Sprites {
         let spread: CGFloat = 0.36
         let left = CGPoint(x: r - r * sin(spread), y: r + r * cos(spread))
         p.addArc(center: CGPoint(x: r, y: r), radius: r, startAngle: .pi / 2 + spread, endAngle: .pi / 2 - spread, clockwise: false)
-        p.addQuadCurve(to: CGPoint(x: r + 1, y: h + point - 0.8), control: CGPoint(x: r + 2.6, y: h + 0.6))
-        p.addQuadCurve(to: CGPoint(x: r - 1, y: h + point - 0.8), control: CGPoint(x: r, y: h + point + 0.4))
-        p.addQuadCurve(to: left, control: CGPoint(x: r - 2.6, y: h + 0.6))
+        let k = h / 40
+        p.addQuadCurve(to: CGPoint(x: r + 1 * k, y: h + point - 0.8 * k), control: CGPoint(x: r + 2.6 * k, y: h + 0.6 * k))
+        p.addQuadCurve(to: CGPoint(x: r - 1 * k, y: h + point - 0.8 * k), control: CGPoint(x: r, y: h + point + 0.4 * k))
+        p.addQuadCurve(to: left, control: CGPoint(x: r - 2.6 * k, y: h + 0.6 * k))
         p.closeSubpath()
         return p
     }

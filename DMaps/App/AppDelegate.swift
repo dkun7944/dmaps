@@ -89,6 +89,9 @@ enum DebugScreens {
                 }
             case "saved":
                 map.showSaved(list: arg == "coffee" ? nil : arg)
+            case "focus":
+                // As a tap on the search bar: the keyboard, and the sheet at half above it.
+                map.debugFocusSearch()
             case "home":
                 map.debugExpandHome(typing: parts.count > 1 ? arg : nil)
             case "tour":

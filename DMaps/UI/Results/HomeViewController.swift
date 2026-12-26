@@ -196,7 +196,8 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
     private func beginTyping() {
         debugMark("bar tapped")
         opener.isHidden = true
-        sheet?.setDetent(.large)
+        sheet?.typing = true
+        sheet?.setDetent(.medium)
         setCancelShown(true)
         CATransaction.flush()
         field.becomeFirstResponder()
@@ -205,13 +206,17 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
     func textFieldDidBeginEditing(_ textField: UITextField) {
         debugMark("field did begin")
         opener.isHidden = true
-        if sheet?.detent != .large { sheet?.setDetent(.large) }
+        sheet?.typing = true
+        if sheet?.detent == .peek { sheet?.setDetent(.medium) }
         setCancelShown(true)
         rebuild()
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
         opener.isHidden = false
+        sheet?.typing = false
+        // (After whatever ended it has run: a search being sent, the X, a place opening.)
+        DispatchQueue.main.async { [weak self] in self?.sheet?.typingEnded() }
         // With results up, the X stays: it clears the search.
         setCancelShown(hasSearch)
         rebuild()
@@ -311,6 +316,7 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
     /// The sheet was pulled up to full from the bar: the same as a tap on the bar.
     func focus() {
         opener.isHidden = true
+        sheet?.typing = true
         setCancelShown(true)
         field.becomeFirstResponder()
     }
