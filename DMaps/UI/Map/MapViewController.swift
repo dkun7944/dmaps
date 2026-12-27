@@ -735,19 +735,12 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         return r
     }
 
-    private let subwayMarks = SubwayMarks()
     /// The subway's lines, over the roads and under the map's own labels (and our pins).
     private func applySubway() {
         let on = map.overlays.contains { $0 is MKMultiPolyline }
         if Subway.shown, !on { map.addOverlays(Subway.lines, level: .aboveRoads) }
         if !Subway.shown, on { map.removeOverlays(Subway.lines) }
-        if subwayMarks.superview == nil {
-            subwayMarks.frame = view.bounds
-            subwayMarks.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            view.insertSubview(subwayMarks, belowSubview: placeLayer)
-        }
-        subwayMarks.isHidden = !Subway.shown
-        subwayMarks.update(map)
+        placeLayer.subway = Subway.shown
     }
 
     /// Every frame of a pan or zoom: the layer follows the map.
@@ -756,7 +749,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         SyncProbe.shared.region()
         #endif
         placeLayer.regionChanged()
-        subwayMarks.update(map)
         updateCompass()
         // Apple's places follow the map as it moves, not only when it comes to rest: what's already
         // known for the new ground shows straight away. A few times a second is plenty for a pan; a

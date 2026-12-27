@@ -115,6 +115,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     var selectedKey: String? { selected?.key }
     /// The map is in its Saved colors: closed places fade toward those.
     var warm = false { didSet { if warm != oldValue { redraw() } } }
+    /// The subway's stations and train bullets, drawn under the pins.
+    var subway = false { didSet { if subway != oldValue { redraw() } } }
     private var items: [Item] = []
     private var itemsDirty = true
 
@@ -587,6 +589,52 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Where the user is. The dot takes its spot before anything else: names keep off it, a pin
         // that would touch it is a mini dot, and a mini dot that would still touch it isn't drawn.
         var under: [SpriteInstance] = [], over: [SpriteInstance] = []
+
+        // The subway: station dots, and each stretch's trains as bullets set side by side along
+        // the track (upright, reading left to right). Under everything of ours.
+        var transit: [SpriteInstance] = []
+        if subway {
+            let zoom = Double(sx), seen = bounds.insetBy(dx: -24, dy: -24)
+            func sharp(_ p: CGPoint) -> CGPoint {
+                CGPoint(x: CGFloat((Float(p.x) * scale).rounded() / scale), y: CGFloat((Float(p.y) * scale).rounded() / scale))
+            }
+            let dots = Subway.fade(zoom, to: Subway.dotsAt)
+            if dots > 0.01 {
+                let size: CGFloat = zoom > 0.02 ? 7 : 5.5
+                for stop in Subway.stops {
+                    let pt = project(stop.at)
+                    guard seen.contains(pt), let e = Subway.dot(atlas, hex: stop.hex, color: stop.color, size: size) else { continue }
+                    transit.append(instance(e, at: pt, alpha: dots))
+                }
+            }
+            let letters = Subway.fade(zoom, to: Subway.bulletsAt)
+            if letters > 0.01 {
+                // Where two lines' bullets would land on each other, the first keeps the spot.
+                var taken: [CGPoint] = []
+                let room = Subway.bulletStep
+                for spot in Subway.spots(zoom: zoom) {
+                    let pt = project(spot.at)
+                    guard seen.contains(pt) else { continue }
+                    let run = Subway.runs[spot.run]
+                    // The track's direction on screen, turned to read left to right (top to bottom when upright).
+                    var dx = CGFloat(ma * spot.dx + mb * spot.dy), dy = CGFloat(mc * spot.dx + md * spot.dy)
+                    let d = max(hypot(dx, dy), 1e-9)
+                    dx /= d; dy /= d
+                    if dx < -0.001 || (abs(dx) <= 0.001 && dy < 0) { dx = -dx; dy = -dy }
+                    let first = -Subway.bulletStep * CGFloat(run.routes.count - 1) / 2
+                    let centers = run.routes.indices.map { i -> CGPoint in
+                        let along = first + Subway.bulletStep * CGFloat(i)
+                        return CGPoint(x: pt.x + dx * along, y: pt.y + dy * along)
+                    }
+                    if centers.contains(where: { c in taken.contains { abs($0.x - c.x) < room && abs($0.y - c.y) < room } }) { continue }
+                    taken += centers
+                    for (name, c) in zip(run.routes, centers) {
+                        guard let e = Subway.bullet(atlas, name: name, run: run) else { continue }
+                        transit.append(instance(e, at: sharp(c), alpha: letters))
+                    }
+                }
+            }
+        }
         var meBox: CGRect?, meCore: CGRect?
         meOnScreen = false
         if let me {
@@ -939,7 +987,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // Front-most last: the list is highest priority first, so draw it reversed.
         sprites.reverse()
         // The user's beam goes under everything and the dot over everything.
-        if !under.isEmpty || !over.isEmpty { sprites = under + sprites + over }
+        if !under.isEmpty || !over.isEmpty || !transit.isEmpty { sprites = transit + under + sprites + over }
         guard let cmd = queue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
         if !sprites.isEmpty {
             enc.setRenderPipelineState(pipeline)
