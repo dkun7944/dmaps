@@ -338,15 +338,27 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         var list: [Item] = []
         let saved = Set(Favorites.shared.places.map(\.id))
         let base = oursAreResults ? 5000 : 4000
+        // (A saved place outranks everything of Apple's: it always gets its spot on the map.)
         let chosen = selected?.key
         func add(_ p: Place) {
             let key = "g:" + p.id
             let rating = Int((p.rating ?? 3.5) * 100)
-            list.append(Item(key: key, mark: .ours(p), point: MKMapPoint(p.coordinate), priority: key == chosen ? 100_000 : base + rating,
+            list.append(Item(key: key, mark: .ours(p), point: MKMapPoint(p.coordinate), priority: key == chosen ? 100_000 : (saved.contains(p.id) && !oursAreResults ? 20_000 : base) + rating,
                              name: p.name, emoji: emojiOverride[p.id] ?? emojis.of(p), ours: true, closed: p.closedForGood == true || p.status?.open == false,
                              starred: saved.contains(p.id), labelSize: Sprites.labelLayout(p.name)))
         }
-        ours.forEach(add)
+        // While one of Apple's places is open and is also a saved place (it was just starred), the
+        // saved pin for it waits: the open pin is the place.
+        var open: (point: MKMapPoint, name: String)?
+        if case .apple(let a)? = selected { open = (a.mapPoint, a.name) }
+        let reach = 80 * MKMapPointsPerMeterAtLatitude(map?.region.center.latitude ?? 40.7)
+        for p in ours {
+            if let open, saved.contains(p.id) {
+                let at = MKMapPoint(p.coordinate)
+                if abs(at.x - open.point.x) < reach, abs(at.y - open.point.y) < reach, NameMatch.score(open.name, p.name) >= NameMatch.enough { continue }
+            }
+            add(p)
+        }
         if case .ours(let p)? = selected, !ours.contains(where: { $0.id == p.id }) { add(p) }
         // Apple's places, minus any that are already ours: the same name, within ~60m. (Distance alone
         // dropped nearly all of Apple's places wherever ours are dense.)
@@ -615,10 +627,22 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             }
         }
         var waiting: Set<Int> = []
+        // A saved place always gets its full pin: a lesser place whose dot would sit under one isn't
+        // drawn while it would. (Otherwise, where Apple's places are dense, a saved place is hemmed in
+        // by their dots and never shows as more than a dot itself.) The list is highest first, so
+        // the saved places' spots are all known before the first lesser place is come to.
+        var savedSpots = CollisionGrid(cell: 48)
+        var buried: Set<Int> = []
         for (i, item) in items.enumerated() {
             let pt = project(item.point)
             points.append(pt)
             guard !item.leaving, item.key != chosen, visible.contains(pt) else { continue }
+            if item.ours, item.starred, item.priority >= 20_000 {
+                savedSpots.insert(CGRect(x: pt.x - chip / 2, y: pt.y - chip / 2, width: chip, height: chip))
+            } else if item.station == nil, !savedSpots.isFree(dotBox(pt)) {
+                buried.insert(i)
+                continue
+            }
             if rushed, looks[item.key] == nil, !shownNames.isFree(dotBox(pt)) { waiting.insert(i); continue }
             dots.insert(dotBox(pt))
         }
@@ -652,8 +676,11 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     let a = pts[max(i - 1, 0)], b = pts[i], c = pts[min(i + 1, n - 1)]
                     var d0 = b - a, d1 = c - b
                     let l0 = (d0 * d0).sum().squareRoot(), l1 = (d1 * d1).sum().squareRoot()
-                    if l0 < 1e-6 { d0 = d1 } else { d0 /= l0 }
-                    if l1 < 1e-6 { d1 = d0 } else { d1 /= l1 }
+                    // (Unit directions in and out; at an end, or a doubled point, the one there is for both.)
+                    if l0 >= 1e-6 { d0 /= l0 }
+                    if l1 >= 1e-6 { d1 /= l1 }
+                    if l0 < 1e-6 { d0 = d1 }
+                    if l1 < 1e-6 { d1 = d0 }
                     var t = d0 + d1
                     let lt = (t * t).sum().squareRoot()
                     t = lt < 1e-6 ? d0 : t / lt
@@ -741,6 +768,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             // Stations come in once the map is close enough to tell them apart.
             if item.station != nil, item.key != chosen, stationFade <= 0.01 { looks[item.key] = nil; continue }
             if waiting.contains(i) { continue }
+            if buried.contains(i) { looks[item.key] = nil; continue }
             if item.key == chosen || looks[item.key]?.shown == true { order.append(i) } else { late.append(i) }
         }
         let staying = order.count

@@ -79,6 +79,11 @@ def color_of(route, rid):
     return OFFICIAL.get(label(route, rid)) or (route["route_color"] or "808183").upper()
 
 groups = defaultdict(lambda: {"routes": set(), "shapes": []})
+# The express trains with their own sign (a diamond): where each one runs express. Elsewhere it
+# makes the same stops as its line, and goes by the line's sign.
+EXPRESS = {"6X": lambda la, lo: la > 40.8075,                # the Bronx, north of 3 Av-138 St
+           "7X": lambda la, lo: lo > -73.9400,               # Queens, east of Queensboro Plaza
+           "FX": lambda la, lo: 40.644 < la < 40.692}        # Brooklyn, Jay St to Church Av
 import re
 for sid, pts in shapes.items():
     rid = shape_route.get(sid) or sid.split(".")[0]
@@ -91,7 +96,7 @@ for sid, pts in shapes.items():
     color = color_of(route, rid)
     g = groups[color]
     g["routes"].add(label(route, rid))
-    g["shapes"].append((label(route, rid), [(la, lo) for _, la, lo in sorted(pts)]))
+    g["shapes"].append((label(route, rid), [(la, lo) for _, la, lo in sorted(pts)], EXPRESS.get(rid)))
 
 def edge_of(a, b): return (a, b) if a < b else (b, a)
 
@@ -99,15 +104,15 @@ result = []
 for color, g in sorted(groups.items()):
     # Which trains run on each stretch of this color's track.
     on = defaultdict(set)
-    for name, pts in g["shapes"]:
+    for name, pts, express in g["shapes"]:
         for a, b in zip(pts, pts[1:]):
-            if a != b: on[edge_of(a, b)].add(name)
+            if a != b: on[edge_of(a, b)].add(name + "X" if express and express(*a) and express(*b) else name)
     seen, runs = set(), []
     def close(run, names):
         if len(run) > 1: runs.append({"routes": sorted(names), "pts": smooth(run)})
     # Longest first: the full runs go in whole, and the short turns add only what they don't share.
     # A run ends where the track was drawn already, or where the trains on it change.
-    for _, pts in sorted(g["shapes"], key=lambda s: len(s[1]), reverse=True):
+    for _, pts, _ in sorted(g["shapes"], key=lambda s: len(s[1]), reverse=True):
         run, names = [], None
         for a, b in zip(pts, pts[1:]):
             if a == b: continue
@@ -131,12 +136,22 @@ for color, g in sorted(groups.items()):
 import math
 KX, KY = 111320 * math.cos(math.radians(40.7)), 110540
 def xy(p): return (p[1] * KX, p[0] * KY)
-def dense(pts, step=20):
-    out = [pts[0]]
+def dense(pts, step=10):
+    """The same path as points evenly spaced along it (about `step` meters apart), ends kept: what
+    follows smooths over a number of points, and that has to mean a distance."""
+    total = sum(math.hypot(xy(b)[0] - xy(a)[0], xy(b)[1] - xy(a)[1]) for a, b in zip(pts, pts[1:]))
+    n = max(1, round(total / step))
+    gap, out, need = total / n, [pts[0]], total / n
     for a, b in zip(pts, pts[1:]):
         (ax, ay), (bx, by) = xy(a), xy(b)
-        n = max(1, int(math.hypot(bx - ax, by - ay) / step + 0.999))
-        out += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
+        seg, at = math.hypot(bx - ax, by - ay), 0.0
+        while seg - at >= need - 1e-9 and len(out) < n:
+            at += need
+            t = at / seg if seg else 0
+            out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+            need = gap
+        need -= seg - at
+    out.append(pts[-1])
     return out
 CELL = 30
 grid = defaultdict(list)     # cell -> (color index, run, point, x, y, dx, dy)
@@ -194,11 +209,11 @@ for r in RUNS:
             if not on[i]: i += 1; continue
             j = i
             while True:      # the stretch runs on through gaps of up to three points
-                k = next((k for k in range(j + 1, min(j + 5, len(on))) if on[k]), None)
+                k = next((k for k in range(j + 1, min(j + 9, len(on))) if on[k]), None)
                 if k is None: break
                 j = k
             lean = 0
-            for k in range(max(0, i - 8), min(len(on), j + 9)):
+            for k in range(max(0, i - 16), min(len(on), j + 17)):
                 hit = nearest(*r["xy"][k], 80, want=c2).get(c2)
                 if hit: lean += max(-40, min(40, left_of(r, k, RUNS[hit[1]]["xy"][hit[2]])))
             for k in range(i, j + 1): r["side"][k][c2] = 1 if lean >= 0 else -1
@@ -228,13 +243,23 @@ for r in RUNS:
         offs.append((order.index(ci) - (len(order) - 1) / 2) * sign)
         lat = [left_of(r, i, RUNS[ri2]["xy"][pi2]) for (ri2, pi2, _) in near.values()]
         shifts.append(sum(lat) / (len(lat) + 1))
-    # Eased in and out over about 100 m, so lines part and meet in a curve, not a step.
-    w = 3
-    for _ in range(2):
+    # Eased in and out over about 300 m, so lines part and meet in a long curve, not a jog.
+    w = 10
+    for _ in range(3):
         offs = [sum(offs[max(0, i - w):i + w + 1]) / len(offs[max(0, i - w):i + w + 1]) for i in range(len(offs))]
         shifts = [sum(shifts[max(0, i - w):i + w + 1]) / len(shifts[max(0, i - w):i + w + 1]) for i in range(len(shifts))]
     r["off"] = offs
-    r["pts"] = [(p[0] + dx * sh / KY, p[1] - dy * sh / KX) for p, (dx, dy), sh in zip(r["pts"], r["dir"], shifts)]
+    pts = [(p[0] + dx * sh / KY, p[1] - dy * sh / KX) for p, (dx, dy), sh in zip(r["pts"], r["dir"], shifts)]
+    # Then the path itself is relaxed wherever it was moved or sits beside another (ends stay put):
+    # the lines' own data has small kinks where tracks merge, which show once two run side by side.
+    touched = [abs(sh) > 0.05 or abs(o) > 0.01 for sh, o in zip(shifts, offs)]
+    for _ in range(16):
+        nxt = list(pts)
+        for i in range(1, len(pts) - 1):
+            if touched[i]:
+                nxt[i] = tuple(0.25 * pts[i - 1][k] + 0.5 * pts[i][k] + 0.25 * pts[i + 1][k] for k in (0, 1))
+        pts = nxt
+    r["pts"] = pts
 def thin(pts, offs, tol=0.4):
     """Douglas-Peucker in meters, with the offset as a third dimension (a line width counts as 8 m)."""
     P = [(*xy(p), o * 8) for p, o in zip(pts, offs)]

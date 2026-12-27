@@ -825,7 +825,7 @@ final class PlaceViewController: UIViewController, SheetPage {
 
     private static func timeText(_ seconds: TimeInterval) -> String {
         let m = max(1, Int((seconds / 60).rounded()))
-        return m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) hr" : "\(m / 60) hr \(m % 60) min"
+        return m < 60 ? "\(m)m" : m % 60 == 0 ? "\(m / 60)h" : "\(m / 60)h \(m % 60)m"
     }
 
     private func directionsMenu() -> [MenuSection] {

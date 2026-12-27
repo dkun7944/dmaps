@@ -64,7 +64,7 @@ enum Subway {
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
             c.getRed(&red, green: &green, blue: &blue, alpha: nil)
             return Run(color: c, rgba: SIMD4(Float(red), Float(green), Float(blue), 1), routes: r.routes, points: points, along: along, box: box, offsets: r.offsets,
-                       bulletKeys: r.routes.map { "subway-bullet3|\($0)|\(line.color)" })
+                       bulletKeys: r.routes.map { "subway-bullet4|\($0)|\(line.color)" })
         }
     }
 
@@ -146,13 +146,26 @@ enum Subway {
 
     /// A train's bullet: a disc in the line's color with its letter or number in white.
     static func bullet(_ atlas: SpriteAtlas, run: Run, index: Int) -> SpriteAtlas.Entry? {
-        let size = bulletSize, pad: CGFloat = 0.5, side = size + 2 * pad
+        let size = bulletSize, pad: CGFloat = 1.5, side = size + 2 * pad
         return atlas.sprite(run.bulletKeys[index], size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
-            let name = run.routes[index]
+            // An express train ("6X") wears its line's sign in a diamond.
+            var name = run.routes[index]
+            let express = name.count > 1 && name.hasSuffix("X")
+            if express { name.removeLast() }
             ctx.setFillColor(run.color.cgColor)
-            ctx.fillEllipse(in: CGRect(x: pad, y: pad, width: size, height: size))
+            if express {
+                let r = size / 2 + 1.2, c = side / 2
+                ctx.move(to: CGPoint(x: c, y: c - r)); ctx.addLine(to: CGPoint(x: c + r, y: c))
+                ctx.addLine(to: CGPoint(x: c, y: c + r)); ctx.addLine(to: CGPoint(x: c - r, y: c))
+                ctx.closePath(); ctx.fillPath()
+            } else {
+                ctx.fillEllipse(in: CGRect(x: pad, y: pad, width: size, height: size))
+            }
+            // White, except on a light line (the yellow): there a dark shade of the line's own color.
+            let c = run.rgba, light = 0.299 * c.x + 0.587 * c.y + 0.114 * c.z > 0.7
+            let ink = light ? UIColor(red: CGFloat(c.x) * 0.3, green: CGFloat(c.y) * 0.3, blue: CGFloat(c.z) * 0.3, alpha: 1) : UIColor.white
             let text = NSAttributedString(string: name, attributes: [
-                .font: UIFont.systemFont(ofSize: name.count > 1 ? 5.5 : 8, weight: .bold), .foregroundColor: UIColor.white,
+                .font: UIFont.systemFont(ofSize: name.count > 1 ? 5.5 : express ? 7.5 : 8, weight: .bold), .foregroundColor: ink,
             ])
             let s = text.size()
             text.draw(at: CGPoint(x: side / 2 - s.width / 2, y: side / 2 - s.height / 2))

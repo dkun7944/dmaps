@@ -601,8 +601,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// Search results when there's a search, otherwise saved places.
     func reloadPins() {
+        // Saved places are always on the map, as themselves: the same pin, in the same spot, with the
+        // same face, whether or not only they are showing. (They used to show among Apple's places
+        // only where Apple had the place too and it could be told to be the same one: some never
+        // showed, and some changed face or doubled up.)
         let shown = query != nil ? results
-            : !savedOn && savedList == nil ? []
             : Favorites.shared.places.filter { savedList == nil || ($0.lists ?? []).contains(savedList!) }
         placeLayer.setOurs(shown, results: query != nil)
         #if DEBUG
@@ -653,22 +656,19 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         let list = off.isEmpty ? all : all.filter { !off.contains(PlaceKind.of($0.category)) }
         var emoji: [String: String] = [:]
         for a in list { if let e = hours.emoji(a) { emoji[a.key] = e } }
-        // One of the saved places: it sits where the saved pin does and wears the same emoji, so
-        // turning the saved places on and off doesn't move it or change its face.
+        // One of the saved places is on the map already, as the saved place: Apple's pin for it is
+        // left out. (Except the one that's open: starring a place mustn't move or swap the pin being
+        // looked at. It wears the star, and the saved pin waits until it's closed.)
         var starred: Set<String> = []
-        let placed = list.map { a -> ApplePOI in
-            guard let s = saved(a) else { return a }
+        let placed = list.filter { a in
+            guard saved(a) != nil else { return true }
+            guard a.key == placeLayer.selectedKey else { return false }
             starred.insert(a.key)
-            emoji[a.key] = s.emoji
-            // (Not the one that's open: starring a place mustn't move the pin being looked at.)
-            return a.key == placeLayer.selectedKey ? a : a.at(s.coordinate)
+            return true
         }
         #if DEBUG
         if ProcessInfo.processInfo.environment["DMAPS_SAVED_LOG"] == "1" {
-            for (a, p) in zip(list, placed) where saved(a) != nil {
-                let d = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude).distance(from: CLLocation(latitude: p.coordinate.latitude, longitude: p.coordinate.longitude))
-                debugMark("saved match \(a.name): moved \(Int(d)) m, \(a.emoji) → \(emoji[a.key] ?? "")")
-            }
+            for a in list { if let s = saved(a) { debugMark("saved match \(a.name) = \(s.name)") } }
         }
         #endif
         placeLayer.setApple(placed, closed: Set(list.filter(hours.isClosed).map(\.key)), emoji: emoji, starred: starred)
