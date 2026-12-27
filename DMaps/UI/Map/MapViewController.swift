@@ -1120,10 +1120,13 @@ final class CompassDial: UIView {
         }
         let n = UILabel()
         n.text = "N"
-        n.font = .systemFont(ofSize: 8, weight: .heavy)
+        // As tall as a long tick, and out at the edge where the ticks are.
+        n.font = .systemFont(ofSize: 6, weight: .heavy)
         n.textColor = Theme.Color.destructive
         n.sizeToFit()
-        n.center = CGPoint(x: mid, y: 1 + n.bounds.height / 2 - 1)
+        let cap: CGFloat = n.font.capHeight, rise: CGFloat = n.font.ascender
+        let capTop: CGFloat = n.bounds.height / 2 - rise + cap      // from the label's middle up to the letter's top
+        n.center = CGPoint(x: mid, y: 1 + capTop)
         ring.addSubview(n)
         arrow.tintColor = Theme.Color.textPrimary
         arrow.sizeToFit()
