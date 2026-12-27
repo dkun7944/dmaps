@@ -42,3 +42,37 @@ fragment float4 placeLayerFragment(VOut in [[stage_in]],
     constexpr sampler smp(filter::linear, address::clamp_to_edge);
     return atlas.sample(smp, in.uv, uint(in.page + 0.5)) * in.alpha;
 }
+
+// A subway line: a strip along the track, a little wider than the line. Each vertex carries how
+// far it is from the middle of the line (pixels, signed) and the line's half width, so the edge is
+// smoothed over one pixel at whatever width and zoom.
+struct LineVertex {
+    float2 position;     // pixels, top-left origin
+    float across;
+    float halfWidth;
+    float4 color;
+};
+
+struct LineOut {
+    float4 position [[position]];
+    float across;
+    float halfWidth;
+    float4 color;
+};
+
+vertex LineOut subwayLineVertex(uint vid [[vertex_id]],
+                                constant LineVertex *vertices [[buffer(0)]],
+                                constant float2 &viewport [[buffer(1)]]) {
+    LineVertex v = vertices[vid];
+    LineOut o;
+    o.position = float4(v.position.x / viewport.x * 2 - 1, 1 - v.position.y / viewport.y * 2, 0, 1);
+    o.across = v.across;
+    o.halfWidth = v.halfWidth;
+    o.color = v.color;
+    return o;
+}
+
+fragment float4 subwayLineFragment(LineOut in [[stage_in]]) {
+    float a = clamp(in.halfWidth + 0.5 - abs(in.across), 0.0, 1.0);
+    return float4(in.color.rgb * in.color.a, in.color.a) * a;
+}

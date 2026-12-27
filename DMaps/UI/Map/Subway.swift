@@ -1,8 +1,8 @@
 import MapKit
 
-/// The subway, drawn on the map in the MTA's colors: its lines, its stations as dots once the map
-/// is close enough to tell them apart, and the trains' letters and numbers along the lines. New
-/// York's only so far, from the MTA's schedule data (scripts/subway.py).
+/// The subway, drawn on the map by the pin layer: its lines in the MTA's colors, its stations as
+/// dots once the map is close enough to tell them apart, and the trains' letters and numbers along
+/// the lines. New York's only so far, from the MTA's schedule data (scripts/subway.py).
 enum Subway {
     static var shown: Bool {
         get { (UserDefaults.standard.object(forKey: "subway") as? Bool) ?? true }
@@ -12,6 +12,8 @@ enum Subway {
     /// A stretch of one color's track, and the trains that run on it.
     struct Run {
         var color: UIColor
+        /// The color as the pin layer's shader takes it.
+        var rgba: SIMD4<Float>
         var routes: [String]
         var points: [MKMapPoint]
         /// How far along the run each point is, in map points.
@@ -20,8 +22,6 @@ enum Subway {
         /// Where the line shares a street with lines of other colors, each point's place across the
         /// track, in line widths (±0.5 for two side by side): nil where it runs alone throughout.
         var offsets: [Double]?
-        /// Which way is across the track at each point (to the left of the way it runs), in map points.
-        var across: [CGVector]
         /// What each train's bullet is filed under in the sprite atlas.
         var bulletKeys: [String]
     }
@@ -61,12 +61,9 @@ enum Subway {
             var along = [0.0], box = MKMapRect.null
             for (a, b) in zip(points, points.dropFirst()) { along.append(along.last! + hypot(b.x - a.x, b.y - a.y)) }
             for p in points { box = box.union(MKMapRect(x: p.x, y: p.y, width: 0, height: 0)) }
-            let across = points.indices.map { i -> CGVector in
-                let a = points[max(i - 1, 0)], b = points[min(i + 1, points.count - 1)]
-                let d = max(hypot(b.x - a.x, b.y - a.y), 1e-9)
-                return CGVector(dx: (b.y - a.y) / d, dy: -(b.x - a.x) / d)
-            }
-            return Run(color: c, routes: r.routes, points: points, along: along, box: box, offsets: r.offsets, across: across,
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+            c.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            return Run(color: c, rgba: SIMD4(Float(red), Float(green), Float(blue), 1), routes: r.routes, points: points, along: along, box: box, offsets: r.offsets,
                        bulletKeys: r.routes.map { "subway-bullet3|\($0)|\(line.color)" })
         }
     }
@@ -162,51 +159,10 @@ enum Subway {
         }
     }
 
-    /// The lines: one overlay, drawn by `LinesRenderer`.
-    final class Lines: NSObject, MKOverlay {
-        let boundingMapRect: MKMapRect = Subway.runs.reduce(MKMapRect.null) { $0.union($1.box) }
-        var coordinate: CLLocationCoordinate2D { MKMapPoint(x: boundingMapRect.midX, y: boundingMapRect.midY).coordinate }
-    }
-    static let lines = Lines()
-
-    static func renderer(for overlay: MKOverlay) -> MKOverlayRenderer? {
-        (overlay as? Lines).map(LinesRenderer.init(overlay:))
-    }
-
-    /// Line width for how far in a map tile is drawn (`zoom`: points per map point; about 0.027 with
-    /// a mile across the screen, 0.0013 with the whole city). MapKit draws a tile at up to twice the
-    /// zoom the map is at and shrinks it, so what's asked for is a little more than what's wanted:
-    /// about 3 pt on screen close in, thinning to 1 pt over the whole city.
-    static func width(at zoom: MKZoomScale) -> CGFloat {
-        max(1.4, min(4.2, 4.2 + 0.85 * log2(zoom / 0.03)))
-    }
-    /// Every stretch of track in its color, thinner the farther out the map is. Where lines of
-    /// different colors share a street, each is drawn its own width to one side, so they run side
-    /// by side however far in the map is (the offset is in line widths, not meters).
-    final class LinesRenderer: MKOverlayRenderer {
-        override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-            let unit = 1 / Double(zoomScale)             // one screen point, in map points
-            let width = Double(Subway.width(at: zoomScale)) * unit
-            let step = width * 1.12                      // side by side, with a sliver between
-            let reach = width * 3
-            let near = mapRect.insetBy(dx: -reach, dy: -reach)
-            context.setLineWidth(CGFloat(width))
-            context.setLineJoin(.round)
-            context.setLineCap(.round)
-            for run in Subway.runs where run.box.intersects(near) {
-                context.beginPath()
-                for i in run.points.indices {
-                    var p = run.points[i]
-                    if let o = run.offsets?[i], o != 0 {
-                        p.x += Double(run.across[i].dx) * o * step
-                        p.y += Double(run.across[i].dy) * o * step
-                    }
-                    let c = point(for: p)
-                    if i == 0 { context.move(to: c) } else { context.addLine(to: c) }
-                }
-                context.setStrokeColor(run.color.cgColor)
-                context.strokePath()
-            }
-        }
+    /// Line width on screen for how far in the map is (`zoom`: screen points per map point; about
+    /// 0.027 with a mile across the screen, 0.0013 with the whole city): 3 pt close in, thinning to
+    /// a little over 1 pt across the whole city.
+    static func width(at zoom: Double) -> CGFloat {
+        CGFloat(max(1.2, min(3, 3 + 0.6 * log2(zoom / 0.02))))
     }
 }

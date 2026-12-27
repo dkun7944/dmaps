@@ -70,11 +70,11 @@ def label(route, rid):
     n = route["route_short_name"] or rid
     return n[:-1] if len(n) > 1 and n.endswith("X") else n
 
-# The MTA's colors, each a little brighter, as Apple Maps draws them on its dark map (the blue and
-# the brown of the signs are too dark to read there).
-OFFICIAL = {**dict.fromkeys("ACE", "2A6FE8"), **dict.fromkeys("BDFM", "FF7A1A"), "G": "7CD44E", **dict.fromkeys("JZ", "B8803F"),
-            "L": "B5B8BC", **dict.fromkeys("NQRW", "FFD426"), **dict.fromkeys("123", "F7453F"), **dict.fromkeys("456", "1FB453"),
-            "7": "CC4FC4", "S": "909296", "SIR": "2A6FE8"}
+# Apple Maps' colors for the lines on its dark transit map, sampled from it: brighter than the
+# MTA's own (whose blue and brown are too dark to read on a dark map).
+OFFICIAL = {**dict.fromkeys("ACE", "2A9BF8"), **dict.fromkeys("BDFM", "FF9B26"), "G": "5AD091", **dict.fromkeys("JZ", "B88C38"),
+            "L": "A4A4A4", **dict.fromkeys("NQRW", "FFE04B"), **dict.fromkeys("123", "FF3B3B"), **dict.fromkeys("456", "16B131"),
+            "7": "C263D6", "S": "A4A4A5", "SIR": "2A9BF8"}
 def color_of(route, rid):
     return OFFICIAL.get(label(route, rid)) or (route["route_color"] or "808183").upper()
 
@@ -139,38 +139,102 @@ def dense(pts, step=20):
         out += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
     return out
 CELL = 30
-grid = defaultdict(list)     # cell -> (color index, x, y, dx, dy)
+grid = defaultdict(list)     # cell -> (color index, run, point, x, y, dx, dy)
+RUNS = []
 for ci, line in enumerate(result):
     for r in line["runs"]:
         r["pts"] = dense(r["pts"])
-        P = [xy(p) for p in r["pts"]]
+        r["ci"] = ci
+        r["xy"] = P = [xy(p) for p in r["pts"]]
         r["dir"] = []
         for i in range(len(P)):
             a, b = P[max(i - 1, 0)], P[min(i + 1, len(P) - 1)]
             d = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
             r["dir"].append(((b[0] - a[0]) / d, (b[1] - a[1]) / d))
-            grid[(int(P[i][0] // CELL), int(P[i][1] // CELL))].append((ci, P[i][0], P[i][1], *r["dir"][-1]))
-for ci, line in enumerate(result):
-    for r in line["runs"]:
-        offs = []
-        for p, (dx, dy) in zip(r["pts"], r["dir"]):
-            x, y = xy(p)
-            near = {}    # other color -> (distance, the way it runs, against this one's)
-            for gx in (-1, 0, 1):
-                for gy in (-1, 0, 1):
-                    for (c2, x2, y2, dx2, dy2) in grid.get((int(x // CELL) + gx, int(y // CELL) + gy), ()):
-                        if c2 == ci: continue
-                        d = math.hypot(x2 - x, y2 - y); dot = dx * dx2 + dy * dy2
-                        if d < 14 and abs(dot) > 0.9 and (c2 not in near or d < near[c2][0]): near[c2] = (d, dot)
-            together = sorted([ci] + list(near))
-            first = together[0]
-            sign = 1 if first == ci or near[first][1] > 0 else -1
-            offs.append((together.index(ci) - (len(together) - 1) / 2) * sign)
-        # Eased in and out over about 100 m, so lines part and meet in a curve, not a step.
-        w = 3
-        for _ in range(2):
-            offs = [sum(offs[max(0, i - w):i + w + 1]) / len(offs[max(0, i - w):i + w + 1]) for i in range(len(offs))]
-        r["off"] = offs
+            grid[(int(P[i][0] // CELL), int(P[i][1] // CELL))].append((ci, len(RUNS), i, P[i][0], P[i][1], *r["dir"][-1]))
+        RUNS.append(r)
+
+def nearest(x, y, reach, want=None):
+    """The nearest point of each other color within `reach` meters: color -> (distance, run, point)."""
+    found, n = {}, int(reach // CELL) + 1
+    for gx in range(-n, n + 1):
+        for gy in range(-n, n + 1):
+            for (c2, ri, pi, x2, y2, _, _) in grid.get((int(x // CELL) + gx, int(y // CELL) + gy), ()):
+                if want is not None and c2 != want: continue
+                d = math.hypot(x2 - x, y2 - y)
+                if d < reach and (c2 not in found or d < found[c2][0]): found[c2] = (d, ri, pi)
+    return found
+def left_of(r, i, q):
+    """How far left of run r's point i (the way it runs) the spot q is, in meters. Negative: right."""
+    (x, y), (dx, dy) = r["xy"][i], r["dir"][i]
+    return dx * (q[1] - y) - dy * (q[0] - x)
+
+# 1. Which lines are together at each point (within 14 m, running the same way).
+for r in RUNS:
+    r["with"] = []
+    for i, ((x, y), (dx, dy)) in enumerate(zip(r["xy"], r["dir"])):
+        near = {}
+        for c2, (d, ri, pi) in nearest(x, y, 14).items():
+            if c2 == r["ci"]: continue
+            d2 = RUNS[ri]["dir"][pi]
+            dot = dx * d2[0] + dy * d2[1]
+            if abs(dot) > 0.9: near[c2] = (ri, pi, dot)
+        r["with"].append(near)
+
+# 2. Which side of the other each goes on. Where two lines share a street they're on top of each
+# other, which says nothing; where they come together and part does. So for each stretch a line
+# shares with another, the other's side is where it mostly is over that stretch and 160 m past each
+# end. Decided once per pair, by the line whose color comes first; the other takes the far side.
+for r in RUNS:
+    r["side"] = [dict() for _ in r["xy"]]       # at each point: other color -> +1 (it's to the left) or -1
+    for c2 in {c for w in r["with"] for c in w if c > r["ci"]}:
+        on = [c2 in w for w in r["with"]]
+        i = 0
+        while i < len(on):
+            if not on[i]: i += 1; continue
+            j = i
+            while True:      # the stretch runs on through gaps of up to three points
+                k = next((k for k in range(j + 1, min(j + 5, len(on))) if on[k]), None)
+                if k is None: break
+                j = k
+            lean = 0
+            for k in range(max(0, i - 8), min(len(on), j + 9)):
+                hit = nearest(*r["xy"][k], 80, want=c2).get(c2)
+                if hit: lean += max(-40, min(40, left_of(r, k, RUNS[hit[1]]["xy"][hit[2]])))
+            for k in range(i, j + 1): r["side"][k][c2] = 1 if lean >= 0 else -1
+            i = j + 1
+
+# 3. Each point's place across the shared street, and how far to move it onto the middle of the
+# lines there (they're a few meters apart in the data, on different levels of the same street).
+for r in RUNS:
+    ci, offs, shifts = r["ci"], [], []
+    for i, near in enumerate(r["with"]):
+        if not near: offs.append(0); shifts.append(0); continue
+        first = min([ci] + list(near))
+        # Everyone's place along the first line's left: itself at 0, the others to the side it gave them.
+        if first == ci:
+            ref, ri, sign = r, i, 1
+        else:
+            ref, ri, sign = RUNS[near[first][0]], near[first][1], (1 if near[first][2] > 0 else -1)
+        place = {first: 0.0}
+        for c in [ci] + list(near):
+            if c == first: continue
+            side = ref["side"][ri].get(c)
+            if side is None:      # (the first line didn't count them together just here: by where it is)
+                q = r["xy"][i] if c == ci else RUNS[near[c][0]]["xy"][near[c][1]]
+                side = 1 if left_of(ref, ri, q) >= 0 else -1
+            place[c] = side + c * 0.001       # (two on one side: in color order)
+        order = sorted(place, key=place.get)
+        offs.append((order.index(ci) - (len(order) - 1) / 2) * sign)
+        lat = [left_of(r, i, RUNS[ri2]["xy"][pi2]) for (ri2, pi2, _) in near.values()]
+        shifts.append(sum(lat) / (len(lat) + 1))
+    # Eased in and out over about 100 m, so lines part and meet in a curve, not a step.
+    w = 3
+    for _ in range(2):
+        offs = [sum(offs[max(0, i - w):i + w + 1]) / len(offs[max(0, i - w):i + w + 1]) for i in range(len(offs))]
+        shifts = [sum(shifts[max(0, i - w):i + w + 1]) / len(shifts[max(0, i - w):i + w + 1]) for i in range(len(shifts))]
+    r["off"] = offs
+    r["pts"] = [(p[0] + dx * sh / KY, p[1] - dy * sh / KX) for p, (dx, dy), sh in zip(r["pts"], r["dir"], shifts)]
 def thin(pts, offs, tol=0.4):
     """Douglas-Peucker in meters, with the offset as a third dimension (a line width counts as 8 m)."""
     P = [(*xy(p), o * 8) for p, o in zip(pts, offs)]
@@ -195,7 +259,7 @@ for line in result:
         r["points"] = [round(c, 6) for i in idx for c in r["pts"][i]]
         offs = [round(r["off"][i], 2) for i in idx]
         if any(offs): r["offsets"] = offs
-        del r["pts"], r["dir"], r["off"]
+        for k in ("pts", "dir", "off", "ci", "xy", "with", "side"): del r[k]
     print(line["color"], " ".join(line["routes"]), len(line["runs"]), "runs", sum(len(r["points"]) for r in line["runs"]) // 2, "points",
           sum(1 for r in line["runs"] if "offsets" in r), "beside others")
 

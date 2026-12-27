@@ -749,7 +749,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     #endif
 
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-        if let r = Subway.renderer(for: overlay) { return r }
         let r = MKCircleRenderer(overlay: overlay)
         r.fillColor = .systemRed
         return r
@@ -757,9 +756,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// The subway's lines, over the roads and under the map's own labels (and our pins).
     private func applySubway() {
-        let on = map.overlays.contains { $0 is Subway.Lines }
-        if Subway.shown, !on { map.addOverlay(Subway.lines, level: .aboveRoads) }
-        if !Subway.shown, on { map.removeOverlay(Subway.lines) }
         placeLayer.subway = Subway.shown
     }
 
@@ -1025,7 +1021,37 @@ final class LockedBox<T>: @unchecked Sendable {
 /// when that isn't known).
 final class CompassDial: UIView {
     private let ring = UIView()
-    private let arrow = UIImageView(image: Theme.symbol("location.north.fill", size: 12, weight: .medium))
+    private let arrow = UIImageView(image: CompassDial.arrowImage())
+
+    /// The location arrow, drawn so that its weight sits on the middle of the image: it then looks
+    /// centered in the dial, and turns about that spot. (The system's symbol is centered by its
+    /// outline's box, and the arrow is heavier at the back, so it looked low and off to one side
+    /// as it turned.)
+    private static func arrowImage() -> UIImage {
+        // Tip up; the two barbs; the notch between them.
+        let shape = [CGPoint(x: 0, y: -7), CGPoint(x: 5.2, y: 5.6), CGPoint(x: 0, y: 2.7), CGPoint(x: -5.2, y: 5.6)]
+        var area: CGFloat = 0, cy: CGFloat = 0
+        for (a, b) in zip(shape, shape.dropFirst() + [shape[0]]) {
+            let cross = a.x * b.y - b.x * a.y
+            area += cross
+            cy += (a.y + b.y) * cross
+        }
+        cy /= 3 * area
+        let side: CGFloat = 18
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { c in
+            let path = UIBezierPath()
+            for (i, p) in shape.enumerated() {
+                let q = CGPoint(x: side / 2 + p.x, y: side / 2 + p.y - cy)
+                i == 0 ? path.move(to: q) : path.addLine(to: q)
+            }
+            path.close()
+            path.lineJoinStyle = .round
+            path.lineWidth = 1.2
+            UIColor.black.setFill(); UIColor.black.setStroke()
+            path.fill(); path.stroke()
+            _ = c
+        }.withRenderingMode(.alwaysTemplate)
+    }
     private static let side: CGFloat = 36
 
     init() {

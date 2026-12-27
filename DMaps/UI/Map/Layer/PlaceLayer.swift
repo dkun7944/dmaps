@@ -158,6 +158,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
 
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
+    private var linePipeline: MTLRenderPipelineState?
     private var atlas: SpriteAtlas?
 
     init(map: MKMapView) {
@@ -200,6 +201,10 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             c.sourceAlphaBlendFactor = .one
             c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             pipeline = try? device.makeRenderPipelineState(descriptor: d)
+            // The subway's lines: the same blending, their own shaders.
+            d.vertexFunction = lib.makeFunction(name: "subwayLineVertex")
+            d.fragmentFunction = lib.makeFunction(name: "subwayLineFragment")
+            linePipeline = try? device.makeRenderPipelineState(descriptor: d)
         }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: PlaceLayer, _) in self.atlas?.reset(); self.redraw() }
     }
@@ -623,6 +628,57 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         var under: [SpriteInstance] = [], over: [SpriteInstance] = []
 
         var transit: [SpriteInstance] = []
+        // The subway's lines, laid out afresh each frame in screen pixels: always sharp, one width
+        // on screen at every zoom, and in step with the map. Each run is a strip of two vertices a
+        // point, a pixel wider than the line each side for the smoothed edge; where lines share a
+        // street each sits its own width to one side.
+        var track: [LineVertex] = []
+        if subway {
+            let w = Subway.width(at: Double(sx)), half = Float(w / 2) * scale, out = Float(w / 2 + 1)
+            let step = w + 1        // side by side, a point of the map between them
+            let corners = [CGPoint.zero, CGPoint(x: bounds.width, y: 0), CGPoint(x: 0, y: bounds.height), CGPoint(x: bounds.width, y: bounds.height)].map(view.mapPoint(at:))
+            let xs = corners.map(\.x), ys = corners.map(\.y), margin = 8 / Double(sx)
+            let seen = MKMapRect(x: xs.min()! - margin, y: ys.min()! - margin, width: xs.max()! - xs.min()! + 2 * margin, height: ys.max()! - ys.min()! + 2 * margin)
+            var pts: [SIMD2<Float>] = []
+            for run in Subway.runs where run.box.intersects(seen) || run.box.width == 0 || run.box.height == 0 {
+                let n = run.points.count
+                guard n > 1 else { continue }
+                pts.removeAll(keepingCapacity: true)
+                for p in run.points {
+                    let dx = p.x - ox, dy = p.y - oy
+                    pts.append(SIMD2(Float(ma * dx + mb * dy), Float(mc * dx + md * dy)))
+                }
+                func across(_ i: Int) -> (normal: SIMD2<Float>, miter: Float) {
+                    let a = pts[max(i - 1, 0)], b = pts[i], c = pts[min(i + 1, n - 1)]
+                    var d0 = b - a, d1 = c - b
+                    let l0 = (d0 * d0).sum().squareRoot(), l1 = (d1 * d1).sum().squareRoot()
+                    if l0 < 1e-6 { d0 = d1 } else { d0 /= l0 }
+                    if l1 < 1e-6 { d1 = d0 } else { d1 /= l1 }
+                    var t = d0 + d1
+                    let lt = (t * t).sum().squareRoot()
+                    t = lt < 1e-6 ? d0 : t / lt
+                    // Wider at a bend, so the line keeps its width through it (within reason, at a sharp one).
+                    let cosHalf = max(0.5, ((1 + (d0 * d1).sum()) / 2).squareRoot())
+                    return (SIMD2(t.y, -t.x), 1 / cosHalf)
+                }
+                if let offsets = run.offsets {
+                    let moved = (0..<n).map { i -> SIMD2<Float> in offsets[i] == 0 ? pts[i] : pts[i] + across(i).normal * Float(offsets[i] * Double(step)) }
+                    pts = moved
+                }
+                let first = track.count
+                for i in 0..<n {
+                    let (normal, miter) = across(i)
+                    let reach = normal * (out * miter)
+                    track.append(LineVertex(position: (pts[i] + reach) * scale, across: out * scale, half: half, color: run.rgba))
+                    track.append(LineVertex(position: (pts[i] - reach) * scale, across: -out * scale, half: half, color: run.rgba))
+                }
+                // One strip for all of it: runs are joined by triangles with no area.
+                if first > 0 {
+                    track.insert(track[first], at: first)
+                    track.insert(track[first - 1], at: first)
+                }
+            }
+        }
         let stationFade = subway ? Subway.fade(Double(sx), to: Subway.dotsAt) : 0
         var meBox: CGRect?, meCore: CGRect?
         meOnScreen = false
@@ -1038,6 +1094,14 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // The user's beam goes under everything and the dot over everything.
         if !under.isEmpty || !over.isEmpty || !transit.isEmpty { sprites = transit + under + sprites + over }
         guard let cmd = queue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
+        if !track.isEmpty, let linePipeline {
+            enc.setRenderPipelineState(linePipeline)
+            let buf = device!.makeBuffer(bytes: track, length: MemoryLayout<LineVertex>.stride * track.count)
+            enc.setVertexBuffer(buf, offset: 0, index: 0)
+            var vp = SIMD2(Float(drawableSize.width), Float(drawableSize.height))
+            enc.setVertexBytes(&vp, length: MemoryLayout<SIMD2<Float>>.size, index: 1)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: track.count)
+        }
         if !sprites.isEmpty {
             enc.setRenderPipelineState(pipeline)
             let buf = device!.makeBuffer(bytes: sprites, length: MemoryLayout<SpriteInstance>.stride * sprites.count)
@@ -1060,6 +1124,14 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         wasAnimating = animating
         if animationLink.isPaused == animating { animationLink.isPaused = !animating }
     }
+}
+
+/// Must match `LineVertex` in PlaceLayer.metal.
+private struct LineVertex {
+    var position: SIMD2<Float>
+    var across: Float
+    var half: Float
+    var color: SIMD4<Float>
 }
 
 /// Must match `Sprite` in PlaceLayer.metal.

@@ -72,6 +72,21 @@ final class FlowUITests: XCTestCase {
         }
     }
 
+    /// Not a test of ours: gets Apple's Maps app in the simulator past its first-run screens (no
+    /// location, no notifications), so its transit map can be opened and looked at for reference.
+    func testAppleMapsReady() {
+        let maps = XCUIApplication(bundleIdentifier: "com.apple.Maps"), board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        maps.launch()
+        for _ in 0..<6 {
+            pause(1.5)
+            for name in ["Don\u{2019}t Allow", "Don't Allow", "Not Now", "Continue", "Close", "OK"] {
+                for app in [board, maps] where app.buttons[name].firstMatch.exists && app.buttons[name].firstMatch.isHittable {
+                    app.buttons[name].firstMatch.tap(); pause(0.8)
+                }
+            }
+        }
+    }
+
     /// Two fingers turn the map; the location button's compass turns with it, and taps on it bring
     /// the map back to where the user is and then north-up.
     func testTurn() {
