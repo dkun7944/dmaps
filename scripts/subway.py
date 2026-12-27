@@ -3,7 +3,7 @@
 schedule data (GTFS): unzip https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip somewhere and run
     scripts/subway.py <that folder>
 Each color (a trunk: 1/2/3 red, A/C/E blue…) gets its track once, however many services share it."""
-import csv, json, os, sys
+import csv, heapq, json, math, os, sys
 from collections import defaultdict
 
 src = sys.argv[1]
@@ -107,7 +107,35 @@ for color, g in sorted(groups.items()):
     for name, pts, express in g["shapes"]:
         for a, b in zip(pts, pts[1:]):
             if a != b: on[edge_of(a, b)].add(name + "X" if express and express(*a) and express(*b) else name)
-    seen, runs = set(), []
+    # A shape sometimes jumps straight from one point to another where the track really goes
+    # round by points other shapes drew (the R over the bridge: Canal St straight to Prince St).
+    # Such a jump isn't track: its trains go onto the way round, and it isn't drawn.
+    def far(a, b): return math.hypot((a[0] - b[0]) * 111000, (a[1] - b[1]) * 84000)
+    near = defaultdict(set)
+    for a, b in on: near[a].add(b); near[b].add(a)
+    jumps = set()
+    for edge in sorted(on, key=lambda e: -far(*e)):
+        a, b = edge
+        reach = far(a, b)
+        if reach < 300: break
+        best, back, heap = {a: 0}, {}, [(0, a)]
+        while heap:
+            d, u = heapq.heappop(heap)
+            if u == b or d > best[u]: continue
+            for v in near[u]:
+                if edge_of(u, v) == edge or edge_of(u, v) in jumps: continue
+                nd = d + far(u, v)
+                if nd <= reach * 1.6 and nd < best.get(v, 1e18):
+                    best[v] = nd; back[v] = u; heapq.heappush(heap, (nd, v))
+        if b not in best: continue
+        hops, u = 0, b
+        while u != a: hops += 1; u = back[u]
+        if hops < 3: continue
+        jumps.add(edge)
+        u = b
+        while u != a:
+            on[edge_of(u, back[u])] |= on[edge]; u = back[u]
+    seen, runs = set(jumps), []
     def close(run, names):
         if len(run) > 1: runs.append({"routes": sorted(names), "pts": smooth(run)})
     # Longest first: the full runs go in whole, and the short turns add only what they don't share.
