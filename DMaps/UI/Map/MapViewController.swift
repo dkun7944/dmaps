@@ -185,6 +185,16 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
         setUpSearchAreaButton()
         #if DEBUG
+        // DMAPS_SPAN=<meters>[@lat,lng]: the map opens showing that much, there.
+        if let v = ProcessInfo.processInfo.environment["DMAPS_SPAN"] {
+            let parts = v.split(separator: "@"), at = parts.dropFirst().first?.split(separator: ",").compactMap { Double($0) } ?? []
+            if let span = Double(parts[0]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    let c = at.count == 2 ? CLLocationCoordinate2D(latitude: at[0], longitude: at[1]) : self.map.centerCoordinate
+                    self.map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: span, longitudinalMeters: span), animated: false)
+                }
+            }
+        }
         // For UI tests: the middle of the map as something to pinch (a pinch on the whole screen
         // starts with a finger on the search bar). Touches go through it.
         let pinchArea = UIView()
@@ -712,16 +722,25 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// to check the layer's projection against MapKit's own.
     func probeIfAsked() {
         guard ProcessInfo.processInfo.environment["DMAPS_PROBE"] == "1" else { return }
-        map.removeOverlays(map.overlays)
+        map.removeOverlays(map.overlays.filter { $0 is MKCircle })
         map.addOverlays(placeLayer.shownPlaces.map { MKCircle(center: $0.coordinate, radius: 1.5) })
     }
 
+    #endif
+
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+        if let lines = overlay as? MKMultiPolyline { return Subway.renderer(for: lines) }
         let r = MKCircleRenderer(overlay: overlay)
         r.fillColor = .systemRed
         return r
     }
-    #endif
+
+    /// The subway's lines, over the roads and under the map's own labels (and our pins).
+    private func applySubway() {
+        let on = map.overlays.contains { $0 is MKMultiPolyline }
+        if Subway.shown, !on { map.addOverlays(Subway.overlays, level: .aboveRoads) }
+        if !Subway.shown, on { map.removeOverlays(Subway.overlays) }
+    }
 
     /// Every frame of a pan or zoom: the layer follows the map.
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
@@ -831,10 +850,14 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 self?.style = s
                 self?.applyStyle()
             }
-        })]
+        }), MenuSection([MenuEntry(title: "Subway lines", symbol: "tram", checked: Subway.shown) { [weak self] in
+            Subway.shown.toggle()
+            self?.applySubway()
+        }])]
     }
 
     private func applyStyle() {
+        applySubway()
         switch style {
         case .muted: map.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
         case .standard: map.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .default)
