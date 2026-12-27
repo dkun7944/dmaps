@@ -70,12 +70,19 @@ def label(route, rid):
     n = route["route_short_name"] or rid
     return n[:-1] if len(n) > 1 and n.endswith("X") else n
 
+# The colors of the subway map and the signs. (The schedule data carries a newer, duller set.)
+OFFICIAL = {**dict.fromkeys("ACE", "0039A6"), **dict.fromkeys("BDFM", "FF6319"), "G": "6CBE45", **dict.fromkeys("JZ", "996633"),
+            "L": "A7A9AC", **dict.fromkeys("NQRW", "FCCC0A"), **dict.fromkeys("123", "EE352E"), **dict.fromkeys("456", "00933C"),
+            "7": "B933AD", "S": "808183", "SIR": "0039A6"}
+def color_of(route, rid):
+    return OFFICIAL.get(label(route, rid)) or (route["route_color"] or "808183").upper()
+
 groups = defaultdict(lambda: {"routes": set(), "shapes": []})
 for sid, pts in shapes.items():
     rid = shape_route.get(sid) or sid.split(".")[0]
     route = routes.get(rid)
     if not route: continue
-    color = (route["route_color"] or "808183").upper()
+    color = color_of(route, rid)
     g = groups[color]
     g["routes"].add(label(route, rid))
     g["shapes"].append((label(route, rid), [(la, lo) for _, la, lo in sorted(pts)]))
@@ -114,7 +121,7 @@ for color, g in sorted(groups.items()):
 
 # Stations (the parents of the platforms), as lat, lng, lat, lng…, and each one's color: its
 # line's, or where lines of two colors share the platforms, the one with more trains.
-trip_color = {t["trip_id"]: (routes[t["route_id"]]["route_color"] or "808183").upper()
+trip_color = {t["trip_id"]: color_of(routes[t["route_id"]], t["route_id"])
               for t in csv.DictReader(open(os.path.join(src, "trips.txt"))) if t["route_id"] in routes}
 parent, calls = {}, defaultdict(lambda: defaultdict(int))
 rows = list(csv.DictReader(open(os.path.join(src, "stops.txt"))))
@@ -122,13 +129,14 @@ for r in rows: parent[r["stop_id"]] = r["parent_station"] or r["stop_id"]
 for r in csv.DictReader(open(os.path.join(src, "stop_times.txt"))):
     c = trip_color.get(r["trip_id"])
     if c: calls[parent.get(r["stop_id"], r["stop_id"])][c] += 1
-stops, stop_colors = [], []
+stops, stop_colors, stop_names, stop_ids = [], [], [], []
 for r in rows:
     if r.get("location_type") != "1" or not calls[r["stop_id"]]: continue
     stops += [round(float(r["stop_lat"]), 6), round(float(r["stop_lon"]), 6)]
     stop_colors.append(max(calls[r["stop_id"]].items(), key=lambda kv: kv[1])[0])
+    stop_names.append(r["stop_name"]); stop_ids.append(r["stop_id"])
 print(len(stop_colors), "stops")
-result = {"lines": result, "stops": stops, "stopColors": stop_colors}
+result = {"lines": result, "stops": stops, "stopColors": stop_colors, "stopNames": stop_names, "stopIDs": stop_ids}
 
 json.dump(result, open(out, "w"), separators=(",", ":"))
 print(os.path.getsize(out), "bytes")

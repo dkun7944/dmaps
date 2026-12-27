@@ -428,7 +428,26 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     /// door. Failing that, the first answer if it's on the very spot (the two sometimes call a
     /// place by quite different names).
     /// A request that fails is made once more: a failure isn't "Google doesn't have it".
-    private static func google(for a: ApplePOI) async -> Place? { await google(named: a.name, at: a.coordinate) }
+    private static func google(for a: ApplePOI) async -> Place? {
+        a.key.hasPrefix(Subway.stationKey) ? await station(a) : await google(named: a.name, at: a.coordinate)
+    }
+
+    /// A subway station's listing on Google: the nearest subway station to it that Google has by
+    /// that name. (Google uses the MTA's names. A big station has a listing for each line's part
+    /// of it, so the nearest is the one for the dot that was tapped.)
+    private static func station(_ a: ApplePOI) async -> Place? {
+        let here = CLLocation(latitude: a.coordinate.latitude, longitude: a.coordinate.longitude)
+        func far(_ p: Place) -> Double { here.distance(from: CLLocation(latitude: p.latitude, longitude: p.longitude)) }
+        let region = MKCoordinateRegion(center: a.coordinate, latitudinalMeters: 500, longitudinalMeters: 500)
+        for attempt in 0..<2 {
+            if let found = try? await PlacesAPI.search(a.name + " subway station", in: region, around: true, type: "subway_station") {
+                return found.filter { far($0) < 350 }.min { far($0) < far($1) }
+            }
+            if Task.isCancelled { return nil }
+            if attempt == 0 { try? await Task.sleep(for: .milliseconds(500)) }
+        }
+        return nil
+    }
 
     /// A search's results with each of Apple's places swapped for the Google place it is, where
     /// Google has it: Google's answer to the search itself is twenty places at the most, and leaves
@@ -640,7 +659,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             guard let s = saved(a) else { return a }
             starred.insert(a.key)
             emoji[a.key] = s.emoji
-            return a.at(s.coordinate)
+            // (Not the one that's open: starring a place mustn't move the pin being looked at.)
+            return a.key == placeLayer.selectedKey ? a : a.at(s.coordinate)
         }
         #if DEBUG
         if ProcessInfo.processInfo.environment["DMAPS_SAVED_LOG"] == "1" {

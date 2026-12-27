@@ -53,6 +53,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         let labelSize: CGSize
         /// No longer on the map (data changed): drawn only to fade out where it was.
         var leaving = false
+        /// A subway station: a dot in its line's color, not a round pin.
+        var station: (hex: String, color: UIColor)? = nil
     }
 
     /// How one place looks right now, between what it was and what it's becoming.
@@ -116,7 +118,9 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     /// The map is in its Saved colors: closed places fade toward those.
     var warm = false { didSet { if warm != oldValue { redraw() } } }
     /// The subway's stations and train bullets, drawn under the pins.
-    var subway = false { didSet { if subway != oldValue { redraw() } } }
+    var subway = false { didSet { if subway != oldValue { itemsDirty = true; redraw() } } }
+    /// How far in each set of train bullets has faded (by where it is: see `Subway.spots`).
+    private var bulletLooks: [Int: Float] = [:]
     private var items: [Item] = []
     private var itemsDirty = true
 
@@ -343,9 +347,13 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         let ourSpots = list.map { (point: $0.point, name: names.of($0.name)) }
         let near = 60 * MKMapPointsPerMeterAtLatitude(map?.region.center.latitude ?? 40.7)
         var appleList = apple
-        if case .apple(let a)? = selected, !apple.contains(where: { $0.key == a.key }) { appleList.append(a) }
+        if case .apple(let a)? = selected, !apple.contains(where: { $0.key == a.key }), !(subway && a.key.hasPrefix(Subway.stationKey)) { appleList.append(a) }
+        let stationRoom = 150 * MKMapPointsPerMeterAtLatitude(40.7)
         for a in appleList {
             let picked = a.key == chosen
+            // Apple's own pin for a subway station, when the station is on the map already.
+            if subway, !picked, a.category == .publicTransport, !a.key.hasPrefix(Subway.stationKey),
+               Subway.stops.contains(where: { abs($0.at.x - a.mapPoint.x) < stationRoom && abs($0.at.y - a.mapPoint.y) < stationRoom }) { continue }
             if !picked, !ourSpots.isEmpty {
                 let p = a.mapPoint, n = names.of(a.name)
                 let dup = ourSpots.contains { o in
@@ -356,6 +364,13 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             }
             list.append(Item(key: a.key, mark: .apple(a), point: a.mapPoint, priority: picked ? 100_000 : 2000 + a.rank * 300 + Int(a.prominence * 400),
                              name: a.name, emoji: appleEmoji[a.key] ?? a.emoji, ours: false, closed: appleClosed.contains(a.key), starred: appleStarred.contains(a.key), labelSize: Sprites.labelLayout(a.name)))
+        }
+        if subway {
+            for (stop, a) in zip(Subway.stops, Subway.places) where !list.contains(where: { $0.key == a.key }) {
+                list.append(Item(key: a.key, mark: .apple(a), point: stop.at, priority: a.key == chosen ? 100_000 : 4300,
+                                 name: a.name, emoji: a.emoji, ours: false, closed: false, labelSize: Sprites.labelLayout(a.name),
+                                 station: (stop.hex, stop.color)))
+            }
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.
         var next = list.sorted { $0.priority != $1.priority ? $0.priority > $1.priority : $0.key < $1.key }
@@ -474,6 +489,11 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             if abs(target - value) < 0.02 { value = target } else { animating = true }
             if abs(target - value) > 0.1 { moving = true }
         }
+        /// A place's pin at rest: the round pin with its emoji, or a subway station's dot.
+        func pinSprite(_ item: Item) -> SpriteAtlas.Entry? {
+            if let s = item.station { return Subway.dot(atlas, hex: s.hex, color: s.color, size: Subway.dotSize) }
+            return Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred)
+        }
         func emit(_ e: SpriteAtlas.Entry, at origin: CGPoint, scale s: CGFloat = 1, alpha: Float) {
             guard alpha > 0.01 else { return }
             let w = e.size.width * s, h = e.size.height * s
@@ -590,51 +610,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         // that would touch it is a mini dot, and a mini dot that would still touch it isn't drawn.
         var under: [SpriteInstance] = [], over: [SpriteInstance] = []
 
-        // The subway: station dots, and each stretch's trains as bullets set side by side along
-        // the track (upright, reading left to right). Under everything of ours.
         var transit: [SpriteInstance] = []
-        if subway {
-            let zoom = Double(sx), seen = bounds.insetBy(dx: -24, dy: -24)
-            func sharp(_ p: CGPoint) -> CGPoint {
-                CGPoint(x: CGFloat((Float(p.x) * scale).rounded() / scale), y: CGFloat((Float(p.y) * scale).rounded() / scale))
-            }
-            let dots = Subway.fade(zoom, to: Subway.dotsAt)
-            if dots > 0.01 {
-                let size: CGFloat = zoom > 0.02 ? 7 : 5.5
-                for stop in Subway.stops {
-                    let pt = project(stop.at)
-                    guard seen.contains(pt), let e = Subway.dot(atlas, hex: stop.hex, color: stop.color, size: size) else { continue }
-                    transit.append(instance(e, at: pt, alpha: dots))
-                }
-            }
-            let letters = Subway.fade(zoom, to: Subway.bulletsAt)
-            if letters > 0.01 {
-                // Where two lines' bullets would land on each other, the first keeps the spot.
-                var taken: [CGPoint] = []
-                let room = Subway.bulletStep
-                for spot in Subway.spots(zoom: zoom) {
-                    let pt = project(spot.at)
-                    guard seen.contains(pt) else { continue }
-                    let run = Subway.runs[spot.run]
-                    // The track's direction on screen, turned to read left to right (top to bottom when upright).
-                    var dx = CGFloat(ma * spot.dx + mb * spot.dy), dy = CGFloat(mc * spot.dx + md * spot.dy)
-                    let d = max(hypot(dx, dy), 1e-9)
-                    dx /= d; dy /= d
-                    if dx < -0.001 || (abs(dx) <= 0.001 && dy < 0) { dx = -dx; dy = -dy }
-                    let first = -Subway.bulletStep * CGFloat(run.routes.count - 1) / 2
-                    let centers = run.routes.indices.map { i -> CGPoint in
-                        let along = first + Subway.bulletStep * CGFloat(i)
-                        return CGPoint(x: pt.x + dx * along, y: pt.y + dy * along)
-                    }
-                    if centers.contains(where: { c in taken.contains { abs($0.x - c.x) < room && abs($0.y - c.y) < room } }) { continue }
-                    taken += centers
-                    for (name, c) in zip(run.routes, centers) {
-                        guard let e = Subway.bullet(atlas, name: name, run: run) else { continue }
-                        transit.append(instance(e, at: sharp(c), alpha: letters))
-                    }
-                }
-            }
-        }
+        let stationFade = subway ? Subway.fade(Double(sx), to: Subway.dotsAt) : 0
         var meBox: CGRect?, meCore: CGRect?
         meOnScreen = false
         if let me {
@@ -693,6 +670,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 looks[item.key] = nil   // off screen: it fades in afresh when it comes back
                 continue
             }
+            // Stations come in once the map is close enough to tell them apart.
+            if item.station != nil, item.key != chosen, stationFade <= 0.01 { looks[item.key] = nil; continue }
             if waiting.contains(i) { continue }
             if item.key == chosen || looks[item.key]?.shown == true { order.append(i) } else { late.append(i) }
         }
@@ -712,6 +691,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             var name: (box: CGRect, side: NSTextAlignment)?
         }
         var plans = [Plan](repeating: Plan(), count: items.count)
+        // (The room a small dot takes, as for any place: a name beside it then starts clear of it.)
+        let stationBox = Sprites.chipSize * Self.miniScale + 2
         let head = Sprites.balloonHead, tip = Sprites.balloonTip, halo = Sprites.halo
         var onScreen: [(emoji: String, closed: Bool, star: Bool)] = []   // the look of every pin in view
         for i in order {
@@ -721,7 +702,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             plans[i].look = look
             if item.leaving { continue }
             let picked = item.key == chosen
-            guard let chipSprite = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred) else { continue }
+            guard let chipSprite = pinSprite(item) else { continue }
             let balloon = picked || look.pop > 0.001 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred) : nil
             if picked, balloon == nil { continue }
             plans[i].chip = chipSprite
@@ -729,6 +710,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             if bounds.contains(pt), !onScreen.contains(where: { $0.emoji == item.emoji && $0.closed == item.closed && $0.star == item.starred }) { onScreen.append((item.emoji, item.closed, item.starred)) }
             // The box it claims: the balloon when selected, the round pin otherwise.
             plans[i].iconBox = picked ? CGRect(x: pt.x - head / 2, y: pt.y - head - tip, width: head, height: head + tip)
+                                      : item.station != nil ? CGRect(x: pt.x - stationBox / 2, y: pt.y - stationBox / 2, width: stationBox, height: stationBox)
                                       : CGRect(x: pt.x - chip / 2, y: pt.y - chip / 2, width: chip, height: chip)
             plans[i].nameSize = CGSize(width: item.labelSize.width + halo * 2 + 1, height: item.labelSize.height + halo * 2)
         }
@@ -755,6 +737,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         }
         func placePin(_ i: Int, new: Bool) -> Bool {
             let box = plans[i].iconBox
+            // A station's dot is always there (it's small, and on its line): only its name looks for room.
+            if items[i].station != nil { pins.insert(box); return true }
             // Showing: may overlap its neighbours a little before it gives way. New: needs clear space.
             let slack = new ? -Self.enter : Self.stay
             let room = box.insetBy(dx: slack, dy: slack)
@@ -773,6 +757,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         /// Text reads toward its place: left-aligned on the right, right-aligned on the left, centered below.
         func placeName(_ i: Int, staying: Bool) {
             if !staying, crowding { return }
+            if items[i].station != nil, Double(sx) < Subway.namesAt { return }
             let pt = points[i], iconBox = plans[i].iconBox, size = plans[i].nameSize
             var wasOn = plans[i].look?.named == true ? plans[i].look?.side : nil
             #if DEBUG
@@ -839,6 +824,56 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
             if plans[i].name == nil { placeName(i, staying: false) }
         }
 
+        // The subway's trains, as bullets set side by side along each stretch of track (upright,
+        // reading left to right), under everything of ours. They give way to pins, names and each
+        // other: one comes and goes with a fade as the room for it does.
+        if subway {
+            let zoom = Double(sx), seen = bounds.insetBy(dx: -24, dy: -24)
+            let letters = Subway.fade(zoom, to: Subway.bulletsAt)
+            var live = Set<Int>()
+            if letters > 0.01 {
+                let level = Int(floor(log2(zoom)))
+                var taken: [CGPoint] = []
+                let step = Subway.bulletStep, size = Subway.bulletSize
+                for (n, spot) in Subway.spots(zoom: zoom).enumerated() {
+                    let pt = project(spot.at)
+                    guard seen.contains(pt) else { continue }
+                    let run = Subway.runs[spot.run]
+                    // The track's direction on screen, turned to read left to right (top to bottom when upright).
+                    var dx = CGFloat(ma * spot.dx + mb * spot.dy), dy = CGFloat(mc * spot.dx + md * spot.dy)
+                    let d = max(hypot(dx, dy), 1e-9)
+                    dx /= d; dy /= d
+                    if dx < -0.001 || (abs(dx) <= 0.001 && dy < 0) { dx = -dx; dy = -dy }
+                    let first = -step * CGFloat(run.routes.count - 1) / 2
+                    let centers = run.routes.indices.map { i -> CGPoint in
+                        let along = first + step * CGFloat(i)
+                        return CGPoint(x: pt.x + dx * along, y: pt.y + dy * along)
+                    }
+                    let key = (level &* 100_003) &+ n
+                    let showing = (bulletLooks[key] ?? 0) > 0.01
+                    // One that's showing holds on a little closer to its neighbours than one arriving.
+                    let gap: CGFloat = showing ? 0 : 4
+                    let clear = centers.allSatisfy { c in
+                        let box = CGRect(x: c.x - size / 2, y: c.y - size / 2, width: size, height: size).insetBy(dx: -gap, dy: -gap)
+                        return pins.isFree(box) && names.isFree(box) && !taken.contains { abs($0.x - c.x) < step && abs($0.y - c.y) < step }
+                            && !obstacles.contains { $0.intersects(box) }
+                    }
+                    if clear { taken += centers }
+                    var a = bulletLooks[key] ?? 0
+                    ease(&a, to: clear ? 1 : 0, rate: 10)
+                    guard a > 0.01 else { continue }
+                    bulletLooks[key] = a
+                    live.insert(key)
+                    for (name, c) in zip(run.routes, centers) {
+                        guard let e = Subway.bullet(atlas, name: name, run: run) else { continue }
+                        let p = CGPoint(x: CGFloat((Float(c.x) * scale).rounded() / scale), y: CGFloat((Float(c.y) * scale).rounded() / scale))
+                        transit.append(instance(e, at: p, alpha: a * letters))
+                    }
+                }
+            }
+            for k in bulletLooks.keys where !live.contains(k) { bulletLooks[k] = nil }
+        }
+
         // One subtle stock color for every name, leaning blue like the map under it: on the dark map,
         // half way from a light blue-gray to the slate blue of Apple's street names (0.41, 0.46, 0.56);
         // dark on the light one. A closed place's name is the same hue, fainter.
@@ -855,7 +890,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 ease(&look.alpha, to: 0)
                 ease(&look.name, to: 0)
                 if look.alpha <= 0.01 { leavingDone = true; continue }
-                if let c = Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred) {
+                if let c = pinSprite(item) {
                     emitPin(chip: c, balloon: look.pop > 0.02 ? Sprites.balloon(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred) : nil,
                             at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
                 }
@@ -901,7 +936,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                 // A point of the balloon's height, or half a point a frame.
                 if abs(look.pop - target) > 0.02 || abs(look.popSpeed) > 0.6 { moving = true }
             }
-            emitPin(chip: chipSprite, balloon: balloon, at: pt, pop: look.pop, mini: look.mini, alpha: look.alpha)
+            emitPin(chip: chipSprite, balloon: balloon, at: pt, pop: look.pop, mini: look.mini,
+                    alpha: item.station != nil && !picked ? look.alpha * stationFade : look.alpha)
 
             guard fits else {
                 // No room for the name either.
@@ -960,7 +996,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     emit(l, at: CGPoint(x: pt.x + old.offset.x, y: pt.y + old.offset.y), alpha: min(old.alpha, look.alpha))
                 }
             }
-            newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: -8, dy: -8).union(plan.name?.box ?? iconBox)))
+            let reach: CGFloat = item.station != nil && !picked ? -13 : -8      // a dot is a small thing to tap
+            newPlaced.append((item.key, item.mark, iconBox.insetBy(dx: reach, dy: reach).union(plan.name?.box ?? iconBox)))
         }
         placed = newPlaced
         #if DEBUG

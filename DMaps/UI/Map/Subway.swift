@@ -28,6 +28,8 @@ enum Subway {
         var lines: [Line]
         var stops: [Double]
         var stopColors: [String]
+        var stopNames: [String]
+        var stopIDs: [String]
     }
 
     private static let file: File? = {
@@ -62,13 +64,26 @@ enum Subway {
         return zip(coordinates(file.stops), file.stopColors).map { (MKMapPoint($0), color($1), $1) }
     }()
 
+    /// The stations as places on the map, in the same order: named, and tapped like any other
+    /// (the map then finds the station's listing on Google).
+    static let places: [ApplePOI] = {
+        guard let file else { return [] }
+        return zip(zip(file.stopIDs, file.stopNames), coordinates(file.stops)).map {
+            ApplePOI(key: stationKey + $0.0.0, name: $0.0.1, coordinate: $0.1, category: .publicTransport)
+        }
+    }()
+    static let stationKey = "subway:"
+    /// A station's dot, and how far in the map has to be for stations' names (about 2.5 km across).
+    static let dotSize: CGFloat = 7
+    static let namesAt = 0.016
+
     // MARK: Dots and bullets (drawn by the pin layer, in step with the map)
 
     /// Screen points per map point at which stations (about 5 km across the screen) and the trains'
     /// bullets (about 9 km) are fully there; each fades in over the stretch of zoom before it.
     static let dotsAt = 0.0078, bulletsAt = 0.0044
     static func fade(_ zoom: Double, to full: Double) -> Float { Float(max(0, min(1, (zoom - full * 0.8) / (full * 0.2)))) }
-    static let bulletSize: CGFloat = 13, bulletStep: CGFloat = 14
+    static let bulletSize: CGFloat = 11, bulletStep: CGFloat = 13.5
 
     /// Where each stretch's bullets go and which way the track runs there, per zoom level (a power
     /// of two): they stay put while the map zooms within a level.
@@ -110,8 +125,8 @@ enum Subway {
 
     /// A station: a dot in its line's color, ringed dark so it shows on the line.
     static func dot(_ atlas: SpriteAtlas, hex: String, color: UIColor, size: CGFloat) -> SpriteAtlas.Entry? {
-        let pad: CGFloat = 1.5, side = size + 2 * pad
-        return atlas.sprite("subway-dot|\(hex)|\(size)", size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
+        let pad: CGFloat = 0.75, side = size + 2 * pad
+        return atlas.sprite("subway-dot2|\(hex)|\(size)", size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
             ctx.setFillColor(UIColor(white: 0.06, alpha: 1).cgColor)
             ctx.fillEllipse(in: CGRect(x: 0, y: 0, width: side, height: side))
             ctx.setFillColor(color.cgColor)
@@ -119,20 +134,16 @@ enum Subway {
         }
     }
 
-    /// A train's bullet: a disc in the line's color with its letter or number (black on the yellow
-    /// lines, as on the trains; white on the rest).
+    /// A train's bullet: a disc in the line's color with its letter or number in white.
     static func bullet(_ atlas: SpriteAtlas, name: String, run: Run) -> SpriteAtlas.Entry? {
-        let size = bulletSize, pad: CGFloat = 1, side = size + 2 * pad
-        var hue: CGFloat = 0, sat: CGFloat = 0, bright: CGFloat = 0
-        run.color.getHue(&hue, saturation: &sat, brightness: &bright, alpha: nil)
-        return atlas.sprite("subway-bullet|\(name)|\(Int(hue * 360))|\(Int(bright * 100))", size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
-            ctx.setFillColor(UIColor(white: 0.06, alpha: 0.9).cgColor)
-            ctx.fillEllipse(in: CGRect(x: 0, y: 0, width: side, height: side))
+        let size = bulletSize, pad: CGFloat = 0.5, side = size + 2 * pad
+        var hue: CGFloat = 0, bright: CGFloat = 0
+        run.color.getHue(&hue, saturation: nil, brightness: &bright, alpha: nil)
+        return atlas.sprite("subway-bullet2|\(name)|\(Int(hue * 360))|\(Int(bright * 100))", size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
             ctx.setFillColor(run.color.cgColor)
             ctx.fillEllipse(in: CGRect(x: pad, y: pad, width: size, height: size))
-            let yellow = hue > 0.09 && hue < 0.2 && bright > 0.8
             let text = NSAttributedString(string: name, attributes: [
-                .font: UIFont.systemFont(ofSize: name.count > 1 ? 6.5 : 9.5, weight: .bold), .foregroundColor: yellow ? UIColor.black : UIColor.white,
+                .font: UIFont.systemFont(ofSize: name.count > 1 ? 5.5 : 8, weight: .bold), .foregroundColor: UIColor.white,
             ])
             let s = text.size()
             text.draw(at: CGPoint(x: side / 2 - s.width / 2, y: side / 2 - s.height / 2))
