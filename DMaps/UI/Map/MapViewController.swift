@@ -1120,8 +1120,8 @@ final class CompassDial: UIView {
         }
         let n = UILabel()
         n.text = "N"
-        // About as tall as a long tick, and out at the edge where the ticks are.
-        n.font = .systemFont(ofSize: 5, weight: .heavy)
+        // A little taller than a long tick, and out at the edge where the ticks are.
+        n.font = .systemFont(ofSize: 7, weight: .heavy)
         n.textColor = Theme.Color.destructive
         n.sizeToFit()
         let cap: CGFloat = n.font.capHeight, rise: CGFloat = n.font.ascender
