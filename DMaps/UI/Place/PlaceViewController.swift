@@ -379,7 +379,25 @@ final class PlaceViewController: UIViewController, SheetPage {
         } else {
             meta.attributedText = line
         }
-        status.attributedText = PlaceCell.statusLine(place, walk: sheet?.mapController?.walkText(to: place))
+        let words = PlaceCell.statusLine(place, walk: sheet?.mapController?.walkText(to: place))
+        // A subway station: the trains that stop there come first.
+        let isStation = place.primaryType == "subway_station" || (place.types ?? []).contains("subway_station")
+        let trains = isStation ? Subway.trains(at: place.coordinate) : []
+        if trains.isEmpty {
+            status.attributedText = words
+        } else {
+            let all = NSMutableAttributedString(), font = Theme.Font.secondary, size: CGFloat = 16
+            for (i, t) in trains.enumerated() {
+                let mark = NSTextAttachment()
+                mark.image = Subway.sign(t.name, color: t.color, size: size)
+                mark.bounds = CGRect(x: 0, y: (font.capHeight - size) / 2, width: size, height: size)
+                if i > 0 { all.append(NSAttributedString(string: "\u{200A}", attributes: [.font: font, .kern: 1.5])) }
+                all.append(NSAttributedString(attachment: mark))
+            }
+            if words.length > 0 { all.append(NSAttributedString(string: " · ", attributes: [.font: font, .foregroundColor: Theme.Color.textTertiary])) }
+            all.append(words)
+            status.attributedText = all
+        }
         photos.photos = place.photos
         // On their way: the strip keeps its room, with shapes in it.
         let photosPending = detailsPending && place.photos.isEmpty && lookup == .none

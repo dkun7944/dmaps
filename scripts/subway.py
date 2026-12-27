@@ -292,20 +292,28 @@ for line in result:
 # line's, or where lines of two colors share the platforms, the one with more trains.
 trip_color = {t["trip_id"]: color_of(routes[t["route_id"]], t["route_id"])
               for t in csv.DictReader(open(os.path.join(src, "trips.txt"))) if t["route_id"] in routes}
-parent, calls = {}, defaultdict(lambda: defaultdict(int))
+trip_train = {t["trip_id"]: label(routes[t["route_id"]], t["route_id"])
+              for t in csv.DictReader(open(os.path.join(src, "trips.txt"))) if t["route_id"] in routes}
+parent, calls, trains = {}, defaultdict(lambda: defaultdict(int)), defaultdict(lambda: defaultdict(int))
 rows = list(csv.DictReader(open(os.path.join(src, "stops.txt"))))
 for r in rows: parent[r["stop_id"]] = r["parent_station"] or r["stop_id"]
 for r in csv.DictReader(open(os.path.join(src, "stop_times.txt"))):
     c = trip_color.get(r["trip_id"])
-    if c: calls[parent.get(r["stop_id"], r["stop_id"])][c] += 1
-stops, stop_colors, stop_names, stop_ids = [], [], [], []
+    if c:
+        calls[parent.get(r["stop_id"], r["stop_id"])][c] += 1
+        trains[parent.get(r["stop_id"], r["stop_id"])][trip_train[r["trip_id"]]] += 1
+stops, stop_colors, stop_names, stop_ids, stop_trains = [], [], [], [], []
 for r in rows:
     if r.get("location_type") != "1" or not calls[r["stop_id"]]: continue
     stops += [round(float(r["stop_lat"]), 6), round(float(r["stop_lon"]), 6)]
     stop_colors.append(max(calls[r["stop_id"]].items(), key=lambda kv: kv[1])[0])
     stop_names.append(r["stop_name"]); stop_ids.append(r["stop_id"])
+    # The trains that stop there, but for the odd few that only pass on a changed late-night route.
+    most = max(trains[r["stop_id"]].values())
+    stop_trains.append(sorted(t for t, n in trains[r["stop_id"]].items() if n >= most * 0.08))
 print(len(stop_colors), "stops")
-result = {"lines": result, "stops": stops, "stopColors": stop_colors, "stopNames": stop_names, "stopIDs": stop_ids}
+result = {"lines": result, "stops": stops, "stopColors": stop_colors, "stopNames": stop_names, "stopIDs": stop_ids,
+          "stopTrains": stop_trains, "trainColors": {label(r, rid): color_of(r, rid) for rid, r in routes.items()}}
 
 json.dump(result, open(out, "w"), separators=(",", ":"))
 print(os.path.getsize(out), "bytes")

@@ -37,6 +37,8 @@ enum Subway {
         var stopColors: [String]
         var stopNames: [String]
         var stopIDs: [String]
+        var stopTrains: [[String]]?
+        var trainColors: [String: String]?
     }
 
     private static let file: File? = {
@@ -73,6 +75,40 @@ enum Subway {
         guard let file else { return [] }
         return zip(coordinates(file.stops), file.stopColors).map { (MKMapPoint($0), color($1), "subway-dot3|\($1)") }
     }()
+
+    /// The trains that stop at the station a place is (a station's listing on Google, say): those of
+    /// the nearest station within 250 m, and of any other part of it (the same name, that near too).
+    static func trains(at c: CLLocationCoordinate2D) -> [(name: String, color: UIColor)] {
+        guard let file, let all = file.stopTrains, let colors = file.trainColors else { return [] }
+        let here = MKMapPoint(c), reach = 250 * MKMapPointsPerMeterAtLatitude(c.latitude)
+        func far(_ i: Int) -> Double { hypot(stops[i].at.x - here.x, stops[i].at.y - here.y) }
+        let near = stops.indices.filter { far($0) < reach }
+        guard let nearest = near.min(by: { far($0) < far($1) }) else { return [] }
+        var names: [String] = []
+        for i in near where i == nearest || file.stopNames[i] == file.stopNames[nearest] {
+            for t in all[i] where !names.contains(t) { names.append(t) }
+        }
+        // Line by line (those of one color together), each line's trains in order.
+        func hex(_ t: String) -> String { colors[t] ?? "808183" }
+        return names.sorted { hex($0) != hex($1) ? hex($0) < hex($1) : $0 < $1 }.map { ($0, color(hex($0))) }
+    }
+
+    /// A train's sign for a line of text: the disc in its line's color, as on the map.
+    static func sign(_ name: String, color: UIColor, size: CGFloat) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
+            color.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: size, height: size)).fill()
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: nil)
+            let light = 0.299 * r + 0.587 * g + 0.114 * b > 0.7
+            let ink = light ? UIColor(red: r * 0.3, green: g * 0.3, blue: b * 0.3, alpha: 1) : UIColor.white
+            let text = NSAttributedString(string: name, attributes: [
+                .font: UIFont.systemFont(ofSize: size * (name.count > 1 ? 0.5 : 0.72), weight: .bold), .foregroundColor: ink,
+            ])
+            let s = text.size()
+            text.draw(at: CGPoint(x: size / 2 - s.width / 2, y: size / 2 - s.height / 2))
+        }
+    }
 
     /// The stations as places on the map, in the same order: named, and tapped like any other
     /// (the map then finds the station's listing on Google).
