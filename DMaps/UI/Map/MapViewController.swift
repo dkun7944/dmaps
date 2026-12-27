@@ -235,6 +235,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         searchedRegion = map.region
         hideSearchAreaButton()
         searchTask?.cancel()
+        liftTask?.cancel()
+        if !live { lifted = false }
         refreshApplePOIs()
         let sheet = showSheet()
         sheet.home.showSearch(.loading(q))
@@ -256,6 +258,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
                 self.results = places
                 self.reloadPins()
                 sheet.home.showSearch(.places(q, places))
+                self.liftIfElsewhere(q, live: live)
             } catch {
                 guard !Task.isCancelled else { return }
                 sheet.home.showSearch(.failed(error.localizedDescription))
@@ -281,8 +284,42 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         showSheet().showHome()
     }
 
+    // MARK: Results off the map
+
+    private var liftTask: Task<Void, Never>?
+    /// The sheet went up by itself for this search already: it doesn't again until the next one
+    /// (pulled back down, it stays down).
+    private var lifted = false
+
+    /// Some result's pin is on the part of the map the half-height sheet leaves showing.
+    private var resultsInSight: Bool {
+        guard let sheet else { return true }
+        let sight = CGRect(x: 0, y: view.safeAreaInsets.top, width: view.bounds.width,
+                           height: sheet.restingTop(.medium) - view.safeAreaInsets.top)
+        return results.contains { p in sight.contains(map.convert(CLLocationCoordinate2D(latitude: p.latitude, longitude: p.longitude), toPointTo: view)) }
+    }
+
+    /// A search at half height whose results are all somewhere else: the map has nothing to show
+    /// for it, so the sheet goes up to full and the list does the showing. It waits a moment first
+    /// (longer while typing), and goes only if by then nothing has changed: same query, same
+    /// height, no finger on the sheet, still nothing in sight. Once a search; never back down.
+    private func liftIfElsewhere(_ q: String, live: Bool) {
+        liftTask?.cancel()
+        guard !lifted, !results.isEmpty, !resultsInSight else { return }
+        liftTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(live ? 600 : 250))
+            guard let self, !Task.isCancelled, let sheet = self.sheet, self.query == q,
+                  sheet.showingHome, sheet.home.typedQuery == q, sheet.detent == .medium, !sheet.touched,
+                  !self.results.isEmpty, !self.resultsInSight else { return }
+            self.lifted = true
+            sheet.lift()
+        }
+    }
+
     func clearSearch() {
         searchTask?.cancel()
+        liftTask?.cancel()
+        lifted = false
         query = nil
         results = []
         searchedRegion = nil
@@ -1048,7 +1085,8 @@ final class CompassDial: UIView {
         return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { c in
             let path = UIBezierPath()
             for (i, p) in shape.enumerated() {
-                let q = CGPoint(x: side / 2 + p.x, y: side / 2 + p.y - cy)
+                // A little below its weight's middle: the long tip reads as high otherwise.
+                let q = CGPoint(x: side / 2 + p.x, y: side / 2 + p.y - cy + 1.4)
                 i == 0 ? path.move(to: q) : path.addLine(to: q)
             }
             path.close()

@@ -56,6 +56,7 @@ final class PlaceViewController: UIViewController, SheetPage {
         super.viewDidLoad()
         view.backgroundColor = .clear
         scroll.alwaysBounceVertical = true
+        scroll.showsVerticalScrollIndicator = false
         scroll.accessibilityIdentifier = SheetController.scrollID
         view.addSubview(scroll)
         scroll.pinEdges(to: view)

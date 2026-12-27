@@ -156,6 +156,10 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
 
     func setDetent(_ d: Detent) { move(to: d, velocity: 0) }
 
+    /// Up to full to show results that aren't on the map's visible part. The keyboard, if it's up,
+    /// stays up (typing goes on at full).
+    func lift() { move(to: .large, velocity: 0) }
+
     // MARK: Typing
 
     /// The search field has the keyboard (or is about to): half height is then measured from the
@@ -578,7 +582,13 @@ final class SheetController: NSObject, UINavigationControllerDelegate, UIGesture
         return abs(v.y) > abs(v.x)
     }
 
+    /// A finger is moving the sheet.
+    private(set) var touched = false
+    /// Home (the search and its results) is what's showing, not a place or a list on top of it.
+    var showingHome: Bool { nav.topViewController === home }
+
     @objc private func panned(_ g: UIPanGestureRecognizer) {
+        touched = g.state == .began || g.state == .changed
         guard let host = map?.view else { return }
         let y = g.translation(in: host).y
         switch g.state {

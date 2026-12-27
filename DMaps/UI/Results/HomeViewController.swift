@@ -343,6 +343,9 @@ final class HomeViewController: UIViewController, SheetPage, UITableViewDataSour
         return true
     }
 
+    /// What's in the search field, trimmed.
+    var typedQuery: String { isViewLoaded ? (field.text ?? "").trimmingCharacters(in: .whitespaces) : "" }
+
     #if DEBUG
     /// Something's typed in the field: there are results here to come back to.
     var searching: Bool { isViewLoaded && !(field.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
