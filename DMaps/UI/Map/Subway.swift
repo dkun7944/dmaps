@@ -173,9 +173,9 @@ enum Subway {
     }
 
     /// Line width on screen for how far in the map is (`zoom`: screen points per map point; about
-    /// 0.027 with a mile across the screen, 0.0013 with the whole city): 3 pt close in, thinning to
-    /// a little over 1 pt across the whole city.
+    /// 0.027 with a mile across the screen, 0.0013 with the whole city): 2.4 pt close in, thinning to
+    /// about 1 pt across the whole city.
     static func width(at zoom: Double) -> CGFloat {
-        CGFloat(max(1.2, min(3, 3 + 0.6 * log2(zoom / 0.02))))
+        CGFloat(max(0.96, min(2.4, 2.4 + 0.48 * log2(zoom / 0.02))))
     }
 }

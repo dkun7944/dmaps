@@ -1016,9 +1016,9 @@ final class PlaceViewController: UIViewController, SheetPage {
 /// configuration's title drew its image out of place for a few frames), and the words are never
 /// held to a width, so they can't be cut short.
 final class DirectionsButton: UIButton {
-    private static let margin: CGFloat = 18, gap: CGFloat = 7, barWidth: CGFloat = 46
+    private static let margin: CGFloat = 18, gap: CGFloat = 7, barWidth: CGFloat = 30
     /// About what it comes to with a short time: the room kept for it before it's made.
-    static let width: CGFloat = 104
+    static let width: CGFloat = 88
     private let icon = UIImageView()
     private let words = UILabel.make(Theme.Font.bodyStrong, .white)
     private let bar = UIView()

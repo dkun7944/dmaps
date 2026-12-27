@@ -605,7 +605,10 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         // same face, whether or not only they are showing. (They used to show among Apple's places
         // only where Apple had the place too and it could be told to be the same one: some never
         // showed, and some changed face or doubled up.)
+        // Zoomed out past where Apple's places show, they go too, unless they're what's being looked
+        // at (Saved on, or one of its lists).
         let shown = query != nil ? results
+            : savedFar && !savedOn && savedList == nil ? []
             : Favorites.shared.places.filter { savedList == nil || ($0.lists ?? []).contains(savedList!) }
         placeLayer.setOurs(shown, results: query != nil)
         #if DEBUG
@@ -647,9 +650,13 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         return found
     }
     private var savedFor: [String: Place?] = [:]
+    /// The map is zoomed out too far for places to show (see `reloadPins`).
+    private var savedFar = false
 
     private func refreshApplePOIs() {
         let r = flatRegion
+        let far = r.span.latitudeDelta >= ApplePOIStore.maxSpan
+        if far != savedFar { savedFar = far; reloadPins() }
         guard r.span.latitudeDelta < ApplePOIStore.maxSpan, !savedOn, query == nil else { return placeLayer.setApple([]) }
         heldBack = zoomAhead > 1.03
         let all = applePOIs.shown(in: r, zoomingOutBy: zoomAhead), off = PlaceKind.hidden

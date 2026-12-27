@@ -187,6 +187,13 @@ final class ApplePOIStore {
                 guard p.prominence > places[slot].prominence else { return false }
                 places[slot].prominence = p.prominence
                 space(slot)
+            } else if let twin = twin(of: p) {
+                // Apple gives the same place a slightly different spot from one list to the next (a few
+                // meters), which made a second place of it. It's the one already known, under both keys.
+                slots[p.key] = twin
+                guard p.prominence > places[twin].prominence else { return false }
+                places[twin].prominence = p.prominence
+                space(twin)
             } else {
                 let slot = places.count
                 places.append(p)
@@ -197,6 +204,19 @@ final class ApplePOIStore {
                 space(slot)
             }
             return true
+        }
+
+        /// A place already known with this one's name, within about 40 m of it.
+        private func twin(of p: ApplePOI) -> Int? {
+            let reach = 40 * MKMapPointsPerMeterAtLatitude(p.coordinate.latitude)
+            let cx = Int64(p.mapPoint.x / Self.cellSide), cy = Int64(p.mapPoint.y / Self.cellSide)
+            for x in (cx - 1)...(cx + 1) {
+                for y in (cy - 1)...(cy + 1) {
+                    for j in cells[x << 32 | y] ?? [] where places[j].name == p.name
+                        && abs(places[j].mapPoint.x - p.mapPoint.x) < reach && abs(places[j].mapPoint.y - p.mapPoint.y) < reach { return j }
+                }
+            }
+            return nil
         }
 
         /// Works out how far this place is from a better-known one (of its kind, and of any kind), and
