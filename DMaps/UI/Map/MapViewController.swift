@@ -1086,12 +1086,12 @@ final class CompassDial: UIView {
             let path = UIBezierPath()
             for (i, p) in shape.enumerated() {
                 // A little below its weight's middle: the long tip reads as high otherwise.
-                let q = CGPoint(x: side / 2 + p.x * 0.8, y: side / 2 + (p.y - cy) * 0.8 + 1.4)
+                let q = CGPoint(x: side / 2 + p.x, y: side / 2 + p.y - cy + 1.4)
                 i == 0 ? path.move(to: q) : path.addLine(to: q)
             }
             path.close()
             path.lineJoinStyle = .round
-            path.lineWidth = 0.96
+            path.lineWidth = 1.2
             UIColor.black.setFill(); UIColor.black.setStroke()
             path.fill(); path.stroke()
             _ = c
