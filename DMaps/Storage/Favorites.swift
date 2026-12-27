@@ -1,7 +1,8 @@
 import Foundation
 
-/// Saved places, kept on this phone only (a JSON file in Application Support). Each favorite stores
-/// the whole place, so the list and its pins show without any network calls.
+/// Saved places: a JSON file in Application Support, with a copy in iCloud (see `CloudSaved`) that
+/// outlives the app being deleted and follows the Apple account to another phone. Each favorite
+/// stores the whole place, so the list and its pins show without any network calls.
 final class Favorites {
     static let shared = Favorites()
     static let didChange = Notification.Name("FavoritesDidChange")
@@ -42,6 +43,68 @@ final class Favorites {
             places = DemoPlaces.all.filter { ["demo-abraco", "demo-veselka"].contains($0.id) }
         }
         importFromGoogle()
+        if !PlacesAPI.isDemo {
+            merge(fresh: Self.stored() == nil)
+            NotificationCenter.default.addObserver(forName: CloudSaved.changed, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.merge(fresh: false) else { return }
+                NotificationCenter.default.post(name: Self.didChange, object: nil)
+            }
+        }
+    }
+
+    // MARK: iCloud
+
+    /// Places unsaved on purpose: they stay unsaved on every phone, and after a reinstall (which
+    /// brings the whole Google import back in).
+    private var removed: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "removedSavedIDs") ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: "removedSavedIDs") }
+    }
+
+    /// Brings this phone and iCloud to the same list: everything saved on either, less what was
+    /// unsaved on either. `fresh`: nothing was saved on this phone yet (a new install), so iCloud's
+    /// order is the order. True if this phone's list changed.
+    @discardableResult
+    private func merge(fresh: Bool) -> Bool {
+        let defaults = UserDefaults.standard
+        var gone = removed
+        if !defaults.bool(forKey: "removedSavedSeeded") {
+            // Before unsaving was recorded: what the Google import brought in and isn't saved now.
+            gone.formUnion(Set(defaults.stringArray(forKey: "importedGoogleIDs") ?? []).subtracting(places.map(\.id)))
+            defaults.set(true, forKey: "removedSavedSeeded")
+        }
+        let cloud = CloudSaved.read()
+        gone.formUnion(cloud?.removed ?? [])
+        let before = places.map(\.id)
+        var mine = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let theirs = (cloud?.places ?? []).filter { !gone.contains($0.id) }
+        for p in theirs {
+            // This phone's copy has the photos and hours; lists and notes come from either.
+            if var have = mine[p.id] {
+                if have.lists == nil { have.lists = p.lists }
+                if have.note == nil { have.note = p.note }
+                mine[p.id] = have
+            } else {
+                mine[p.id] = p
+            }
+        }
+        let cloudIDs = theirs.map(\.id), known = Set(cloudIDs), had = Set(before)
+        let order = fresh ? cloudIDs + before.filter { !known.contains($0) }
+                          : cloudIDs.filter { !had.contains($0) } + before
+        let merged = order.filter { !gone.contains($0) }.compactMap { mine[$0] }
+        let changed = merged != places
+        places = merged
+        removed = gone
+        if changed { write() }
+        if cloud == nil || Set(cloud!.places.map(\.id)) != Set(merged.map(\.id)) || Set(cloud!.removed) != gone { push() }
+        NSLog("%@", "cloud: \(merged.count) saved, \(gone.count) removed, \(cloud?.places.count ?? -1) in cloud\(changed ? ", changed" : "")")
+        return changed
+    }
+
+    private func push() {
+        guard !PlacesAPI.isDemo else { return }
+        let snapshot = places, gone = Array(removed)
+        Self.disk.async { CloudSaved.write(.init(places: snapshot.map(CloudSaved.slim), removed: gone)) }
     }
 
     /// Adds places from the Google Maps import (Resources/Imported/google-saved.json, made by
@@ -96,10 +159,13 @@ final class Favorites {
     func toggle(_ place: Place) -> Bool {
         if let i = places.firstIndex(where: { $0.id == place.id }) {
             places.remove(at: i)
+            removed.insert(place.id)
         } else {
             places.insert(place, at: 0)
+            removed.remove(place.id)
         }
         save()
+        push()
         return contains(place)
     }
 
@@ -136,4 +202,60 @@ final class Favorites {
         }
     }
     private static let disk = DispatchQueue(label: "favorites.disk", qos: .utility)
+}
+
+/// The saved places' copy in iCloud: the account's key-value store, which needs no sign-in screen,
+/// syncs by itself, and is kept when the app is deleted. It holds 1 MB, so each place goes in
+/// without its photos, hours and reviews (they come back when the place is next opened), and
+/// compressed: a few hundred places are some tens of kilobytes.
+enum CloudSaved {
+    struct Copy: Codable {
+        var places: [Place]
+        var removed: [String]
+    }
+    /// iCloud has a newer list (from another phone, or on a new install once it arrives).
+    static let changed = Notification.Name("CloudSavedChanged")
+    private static let key = "saved.v1"
+
+    #if targetEnvironment(simulator)
+    // A simulator has no account: a local stand-in, so the merging can be tried there.
+    private static let local = UserDefaults(suiteName: "cloud.stand-in")!
+    private static func data() -> Data? { local.data(forKey: key) }
+    private static func set(_ d: Data) { local.set(d, forKey: key) }
+    #else
+    private static let store: NSUbiquitousKeyValueStore = {
+        let s = NSUbiquitousKeyValueStore.default
+        NotificationCenter.default.addObserver(forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: s, queue: .main) { _ in
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+        s.synchronize()
+        return s
+    }()
+    private static func data() -> Data? { store.data(forKey: key) }
+    private static func set(_ d: Data) { store.set(d, forKey: key); store.synchronize() }
+    #endif
+
+    static func read() -> Copy? {
+        guard let packed = data(), let raw = try? (packed as NSData).decompressed(using: .zlib) as Data else { return nil }
+        return try? JSONDecoder().decode(Copy.self, from: raw)
+    }
+
+    static func write(_ copy: Copy) {
+        guard let raw = try? JSONEncoder().encode(copy), let packed = try? (raw as NSData).compressed(using: .zlib) as Data else { return }
+        // (The store takes 1 MB. Past that it would refuse, and what's there already would stay.)
+        if packed.count > 900_000 { NSLog("%@", "cloud: too big, \(packed.count)") ; return }
+        set(packed)
+        NSLog("%@", "cloud: wrote \(copy.places.count) places, \(packed.count) bytes")
+    }
+
+    /// A place as it's kept in iCloud: what names it, places it and files it, without the bulk.
+    static func slim(_ p: Place) -> Place {
+        var s = p
+        s.photos = []; s.reviews = []
+        s.weekdayHours = nil; s.periods = nil; s.nextChange = nil; s.openNow = nil
+        s.specialDays = nil; s.otherHours = nil
+        s.summary = nil; s.aiSummary = nil; s.reviewSummary = nil; s.aiCredit = nil
+        s.menuURL = nil; s.reserveURL = nil; s.linksChecked = nil
+        return s
+    }
 }

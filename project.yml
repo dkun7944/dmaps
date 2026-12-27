@@ -16,6 +16,10 @@ targets:
     type: application
     platform: iOS
     sources: [DMaps]
+    entitlements:
+      path: Config/DMaps.entitlements
+      properties:
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.codalabs.dmaps
