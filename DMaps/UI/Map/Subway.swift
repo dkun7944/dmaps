@@ -17,11 +17,18 @@ enum Subway {
         /// How far along the run each point is, in map points.
         var along: [Double]
         var box: MKMapRect
+        /// Where the line shares a street with lines of other colors, each point's place across the
+        /// track, in line widths (±0.5 for two side by side): nil where it runs alone throughout.
+        var offsets: [Double]?
+        /// Which way is across the track at each point (to the left of the way it runs), in map points.
+        var across: [CGVector]
+        /// What each train's bullet is filed under in the sprite atlas.
+        var bulletKeys: [String]
     }
 
     private struct File: Decodable {
         struct Line: Decodable {
-            struct Run: Decodable { var routes: [String]; var points: [Double] }
+            struct Run: Decodable { var routes: [String]; var points: [Double]; var offsets: [Double]? }
             var color: String
             var runs: [Run]
         }
@@ -54,14 +61,20 @@ enum Subway {
             var along = [0.0], box = MKMapRect.null
             for (a, b) in zip(points, points.dropFirst()) { along.append(along.last! + hypot(b.x - a.x, b.y - a.y)) }
             for p in points { box = box.union(MKMapRect(x: p.x, y: p.y, width: 0, height: 0)) }
-            return Run(color: c, routes: r.routes, points: points, along: along, box: box)
+            let across = points.indices.map { i -> CGVector in
+                let a = points[max(i - 1, 0)], b = points[min(i + 1, points.count - 1)]
+                let d = max(hypot(b.x - a.x, b.y - a.y), 1e-9)
+                return CGVector(dx: (b.y - a.y) / d, dy: -(b.x - a.x) / d)
+            }
+            return Run(color: c, routes: r.routes, points: points, along: along, box: box, offsets: r.offsets, across: across,
+                       bulletKeys: r.routes.map { "subway-bullet3|\($0)|\(line.color)" })
         }
     }
 
     /// Stations, each in its line's color (`hex` is what its sprite is filed under).
-    static let stops: [(at: MKMapPoint, color: UIColor, hex: String)] = {
+    static let stops: [(at: MKMapPoint, color: UIColor, key: String)] = {
         guard let file else { return [] }
-        return zip(coordinates(file.stops), file.stopColors).map { (MKMapPoint($0), color($1), $1) }
+        return zip(coordinates(file.stops), file.stopColors).map { (MKMapPoint($0), color($1), "subway-dot3|\($1)") }
     }()
 
     /// The stations as places on the map, in the same order: named, and tapped like any other
@@ -74,7 +87,7 @@ enum Subway {
     }()
     static let stationKey = "subway:"
     /// A station's dot, and how far in the map has to be for stations' names (about 2.5 km across).
-    static let dotSize: CGFloat = 7
+    static let dotSize: CGFloat = 5.5
     static let namesAt = 0.016
 
     // MARK: Dots and bullets (drawn by the pin layer, in step with the map)
@@ -124,9 +137,9 @@ enum Subway {
     }
 
     /// A station: a dot in its line's color, ringed dark so it shows on the line.
-    static func dot(_ atlas: SpriteAtlas, hex: String, color: UIColor, size: CGFloat) -> SpriteAtlas.Entry? {
-        let pad: CGFloat = 0.75, side = size + 2 * pad
-        return atlas.sprite("subway-dot2|\(hex)|\(size)", size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
+    static func dot(_ atlas: SpriteAtlas, key: String, color: UIColor) -> SpriteAtlas.Entry? {
+        let size = dotSize, pad: CGFloat = 0.75, side = size + 2 * pad
+        return atlas.sprite(key, size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
             ctx.setFillColor(UIColor(white: 0.06, alpha: 1).cgColor)
             ctx.fillEllipse(in: CGRect(x: 0, y: 0, width: side, height: side))
             ctx.setFillColor(color.cgColor)
@@ -135,11 +148,10 @@ enum Subway {
     }
 
     /// A train's bullet: a disc in the line's color with its letter or number in white.
-    static func bullet(_ atlas: SpriteAtlas, name: String, run: Run) -> SpriteAtlas.Entry? {
+    static func bullet(_ atlas: SpriteAtlas, run: Run, index: Int) -> SpriteAtlas.Entry? {
         let size = bulletSize, pad: CGFloat = 0.5, side = size + 2 * pad
-        var hue: CGFloat = 0, bright: CGFloat = 0
-        run.color.getHue(&hue, saturation: nil, brightness: &bright, alpha: nil)
-        return atlas.sprite("subway-bullet2|\(name)|\(Int(hue * 360))|\(Int(bright * 100))", size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
+        return atlas.sprite(run.bulletKeys[index], size: CGSize(width: side, height: side), anchor: CGPoint(x: side / 2, y: side / 2)) { ctx in
+            let name = run.routes[index]
             ctx.setFillColor(run.color.cgColor)
             ctx.fillEllipse(in: CGRect(x: pad, y: pad, width: size, height: size))
             let text = NSAttributedString(string: name, attributes: [
@@ -150,22 +162,15 @@ enum Subway {
         }
     }
 
-    /// The lines (one overlay per color, its title the color's hex), then the dots and letters over them.
-    static let lines: [MKMultiPolyline] = (file?.lines ?? []).map { line in
-        let m = MKMultiPolyline(line.runs.map { r in
-            let c = coordinates(r.points)
-            return MKPolyline(coordinates: c, count: c.count)
-        })
-        m.title = line.color
-        return m
+    /// The lines: one overlay, drawn by `LinesRenderer`.
+    final class Lines: NSObject, MKOverlay {
+        let boundingMapRect: MKMapRect = Subway.runs.reduce(MKMapRect.null) { $0.union($1.box) }
+        var coordinate: CLLocationCoordinate2D { MKMapPoint(x: boundingMapRect.midX, y: boundingMapRect.midY).coordinate }
     }
+    static let lines = Lines()
+
     static func renderer(for overlay: MKOverlay) -> MKOverlayRenderer? {
-        guard let lines = overlay as? MKMultiPolyline else { return nil }
-        let r = LinesRenderer(multiPolyline: lines)
-        r.strokeColor = color(lines.title ?? "")
-        r.lineJoin = .round
-        r.lineCap = .round
-        return r
+        (overlay as? Lines).map(LinesRenderer.init(overlay:))
     }
 
     /// Line width for how far in a map tile is drawn (`zoom`: points per map point; about 0.027 with
@@ -175,11 +180,33 @@ enum Subway {
     static func width(at zoom: MKZoomScale) -> CGFloat {
         max(1.4, min(4.2, 4.2 + 0.85 * log2(zoom / 0.03)))
     }
-    /// The lines, thinner the farther out the map is.
-    final class LinesRenderer: MKMultiPolylineRenderer {
-        override func applyStrokeProperties(to context: CGContext, atZoomScale zoomScale: MKZoomScale) {
-            super.applyStrokeProperties(to: context, atZoomScale: zoomScale)
-            context.setLineWidth(Subway.width(at: zoomScale) / zoomScale)
+    /// Every stretch of track in its color, thinner the farther out the map is. Where lines of
+    /// different colors share a street, each is drawn its own width to one side, so they run side
+    /// by side however far in the map is (the offset is in line widths, not meters).
+    final class LinesRenderer: MKOverlayRenderer {
+        override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+            let unit = 1 / Double(zoomScale)             // one screen point, in map points
+            let width = Double(Subway.width(at: zoomScale)) * unit
+            let step = width * 1.12                      // side by side, with a sliver between
+            let reach = width * 3
+            let near = mapRect.insetBy(dx: -reach, dy: -reach)
+            context.setLineWidth(CGFloat(width))
+            context.setLineJoin(.round)
+            context.setLineCap(.round)
+            for run in Subway.runs where run.box.intersects(near) {
+                context.beginPath()
+                for i in run.points.indices {
+                    var p = run.points[i]
+                    if let o = run.offsets?[i], o != 0 {
+                        p.x += Double(run.across[i].dx) * o * step
+                        p.y += Double(run.across[i].dy) * o * step
+                    }
+                    let c = point(for: p)
+                    if i == 0 { context.move(to: c) } else { context.addLine(to: c) }
+                }
+                context.setStrokeColor(run.color.cgColor)
+                context.strokePath()
+            }
         }
     }
 }

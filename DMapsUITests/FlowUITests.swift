@@ -72,12 +72,13 @@ final class FlowUITests: XCTestCase {
         }
     }
 
-    /// Two fingers turn the map; the compass comes up and a tap on it turns the map back.
+    /// Two fingers turn the map; the location button's compass turns with it, and taps on it bring
+    /// the map back to where the user is and then north-up.
     func testTurn() {
         launch(["DMAPS_SAVED": "0"])
         let map = app.maps.firstMatch.exists ? app.maps.firstMatch : app.windows.firstMatch
         map.rotate(0.9, withVelocity: 1.2); pause(1.5)
-        XCTAssertTrue(app.buttons["North up"].isHittable)
+        XCTAssertEqual(app.buttons["My location"].value as? String, "Turned")
         // Pan and pinch while turned, then a pin.
         at(0.5, 0.45).press(forDuration: 0.05, thenDragTo: at(0.3, 0.6), withVelocity: XCUIGestureVelocity(700), thenHoldForDuration: 0); pause(1.2)
         map.pinch(withScale: 1.4, velocity: 1.5); pause(1.5)
@@ -88,11 +89,12 @@ final class FlowUITests: XCTestCase {
         }
         guard let open else { XCTFail("no pin in the open"); return }
         open.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap(); pause(2.0)
-        XCTAssertTrue(app.buttons["North up"].isHittable)
+        XCTAssertEqual(app.buttons["My location"].value as? String, "Turned")
         app.buttons["Close"].firstMatch.tap(); pause(1.2)
         map.rotate(-0.5, withVelocity: -1.2); pause(1.2)
-        app.buttons["North up"].tap(); pause(1.5)
-        XCTAssertFalse(app.buttons["North up"].isHittable)
+        app.buttons["My location"].tap(); pause(1.5)
+        app.buttons["My location"].tap(); pause(1.5)
+        XCTAssertEqual(app.buttons["My location"].value as? String, "North up")
     }
 
     /// Back and forth in a search: the list scrolled, a row, back, a pin on the map, another pin,

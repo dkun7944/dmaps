@@ -70,16 +70,22 @@ def label(route, rid):
     n = route["route_short_name"] or rid
     return n[:-1] if len(n) > 1 and n.endswith("X") else n
 
-# The colors of the subway map and the signs. (The schedule data carries a newer, duller set.)
-OFFICIAL = {**dict.fromkeys("ACE", "0039A6"), **dict.fromkeys("BDFM", "FF6319"), "G": "6CBE45", **dict.fromkeys("JZ", "996633"),
-            "L": "A7A9AC", **dict.fromkeys("NQRW", "FCCC0A"), **dict.fromkeys("123", "EE352E"), **dict.fromkeys("456", "00933C"),
-            "7": "B933AD", "S": "808183", "SIR": "0039A6"}
+# The MTA's colors, each a little brighter, as Apple Maps draws them on its dark map (the blue and
+# the brown of the signs are too dark to read there).
+OFFICIAL = {**dict.fromkeys("ACE", "2A6FE8"), **dict.fromkeys("BDFM", "FF7A1A"), "G": "7CD44E", **dict.fromkeys("JZ", "B8803F"),
+            "L": "B5B8BC", **dict.fromkeys("NQRW", "FFD426"), **dict.fromkeys("123", "F7453F"), **dict.fromkeys("456", "1FB453"),
+            "7": "CC4FC4", "S": "909296", "SIR": "2A6FE8"}
 def color_of(route, rid):
     return OFFICIAL.get(label(route, rid)) or (route["route_color"] or "808183").upper()
 
 groups = defaultdict(lambda: {"routes": set(), "shapes": []})
+import re
 for sid, pts in shapes.items():
     rid = shape_route.get(sid) or sid.split(".")[0]
+    # One direction's shapes only (the other's are the same track backwards): every run then
+    # points the same way along its line, which the side-by-side offsets below rely on.
+    way = re.search(r"\.+([NS])", sid)
+    if way and way.group(1) == "S": continue
     route = routes.get(rid)
     if not route: continue
     color = color_of(route, rid)
@@ -98,7 +104,7 @@ for color, g in sorted(groups.items()):
             if a != b: on[edge_of(a, b)].add(name)
     seen, runs = set(), []
     def close(run, names):
-        if len(run) > 1: runs.append({"routes": sorted(names), "points": [c for p in simplify(smooth(run)) for c in p]})
+        if len(run) > 1: runs.append({"routes": sorted(names), "pts": smooth(run)})
     # Longest first: the full runs go in whole, and the short turns add only what they don't share.
     # A run ends where the track was drawn already, or where the trains on it change.
     for _, pts in sorted(g["shapes"], key=lambda s: len(s[1]), reverse=True):
@@ -117,7 +123,81 @@ for color, g in sorted(groups.items()):
             run.append(b)
         close(run, names)
     result.append({"color": color, "routes": sorted(g["routes"]), "runs": runs})
-    print(color, " ".join(sorted(g["routes"])), len(runs), "runs", sum(len(r["points"]) for r in runs) // 2, "points")
+
+# Where lines of different colors share a street, they're drawn side by side: each point gets a
+# place across the track ("offset", in line widths; 0 on its own, ±0.5 for two lines together,
+# -1/0/+1 for three), which the app turns into screen points at whatever zoom. Two lines are
+# together where they come within 14 m, running the same way.
+import math
+KX, KY = 111320 * math.cos(math.radians(40.7)), 110540
+def xy(p): return (p[1] * KX, p[0] * KY)
+def dense(pts, step=20):
+    out = [pts[0]]
+    for a, b in zip(pts, pts[1:]):
+        (ax, ay), (bx, by) = xy(a), xy(b)
+        n = max(1, int(math.hypot(bx - ax, by - ay) / step + 0.999))
+        out += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
+    return out
+CELL = 30
+grid = defaultdict(list)     # cell -> (color index, x, y, dx, dy)
+for ci, line in enumerate(result):
+    for r in line["runs"]:
+        r["pts"] = dense(r["pts"])
+        P = [xy(p) for p in r["pts"]]
+        r["dir"] = []
+        for i in range(len(P)):
+            a, b = P[max(i - 1, 0)], P[min(i + 1, len(P) - 1)]
+            d = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
+            r["dir"].append(((b[0] - a[0]) / d, (b[1] - a[1]) / d))
+            grid[(int(P[i][0] // CELL), int(P[i][1] // CELL))].append((ci, P[i][0], P[i][1], *r["dir"][-1]))
+for ci, line in enumerate(result):
+    for r in line["runs"]:
+        offs = []
+        for p, (dx, dy) in zip(r["pts"], r["dir"]):
+            x, y = xy(p)
+            near = {}    # other color -> (distance, the way it runs, against this one's)
+            for gx in (-1, 0, 1):
+                for gy in (-1, 0, 1):
+                    for (c2, x2, y2, dx2, dy2) in grid.get((int(x // CELL) + gx, int(y // CELL) + gy), ()):
+                        if c2 == ci: continue
+                        d = math.hypot(x2 - x, y2 - y); dot = dx * dx2 + dy * dy2
+                        if d < 14 and abs(dot) > 0.9 and (c2 not in near or d < near[c2][0]): near[c2] = (d, dot)
+            together = sorted([ci] + list(near))
+            first = together[0]
+            sign = 1 if first == ci or near[first][1] > 0 else -1
+            offs.append((together.index(ci) - (len(together) - 1) / 2) * sign)
+        # Eased in and out over about 100 m, so lines part and meet in a curve, not a step.
+        w = 3
+        for _ in range(2):
+            offs = [sum(offs[max(0, i - w):i + w + 1]) / len(offs[max(0, i - w):i + w + 1]) for i in range(len(offs))]
+        r["off"] = offs
+def thin(pts, offs, tol=0.4):
+    """Douglas-Peucker in meters, with the offset as a third dimension (a line width counts as 8 m)."""
+    P = [(*xy(p), o * 8) for p, o in zip(pts, offs)]
+    keep = [False] * len(P); keep[0] = keep[-1] = True
+    stack = [(0, len(P) - 1)]
+    while stack:
+        a, b = stack.pop()
+        A, B = P[a], P[b]
+        ab = [B[k] - A[k] for k in range(3)]; n2 = sum(v * v for v in ab)
+        worst, at = 0, None
+        for i in range(a + 1, b):
+            ap = [P[i][k] - A[k] for k in range(3)]
+            t = max(0, min(1, sum(u * v for u, v in zip(ap, ab)) / n2)) if n2 else 0
+            d = math.sqrt(sum((ap[k] - ab[k] * t) ** 2 for k in range(3)))
+            if d > worst: worst, at = d, i
+        if at is not None and worst > tol:
+            keep[at] = True; stack += [(a, at), (at, b)]
+    return [i for i, k in enumerate(keep) if k]
+for line in result:
+    for r in line["runs"]:
+        idx = thin(r["pts"], r["off"])
+        r["points"] = [round(c, 6) for i in idx for c in r["pts"][i]]
+        offs = [round(r["off"][i], 2) for i in idx]
+        if any(offs): r["offsets"] = offs
+        del r["pts"], r["dir"], r["off"]
+    print(line["color"], " ".join(line["routes"]), len(line["runs"]), "runs", sum(len(r["points"]) for r in line["runs"]) // 2, "points",
+          sum(1 for r in line["runs"] if "offsets" in r), "beside others")
 
 # Stations (the parents of the platforms), as lat, lng, lat, lng…, and each one's color: its
 # line's, or where lines of two colors share the platforms, the one with more trains.

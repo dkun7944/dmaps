@@ -53,8 +53,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         let labelSize: CGSize
         /// No longer on the map (data changed): drawn only to fade out where it was.
         var leaving = false
-        /// A subway station: a dot in its line's color, not a round pin.
-        var station: (hex: String, color: UIColor)? = nil
+        /// A subway station (which, in `Subway.stops`): a dot in its line's color, not a round pin.
+        var station: Int? = nil
     }
 
     /// How one place looks right now, between what it was and what it's becoming.
@@ -121,6 +121,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
     var subway = false { didSet { if subway != oldValue { itemsDirty = true; redraw() } } }
     /// How far in each set of train bullets has faded (by where it is: see `Subway.spots`).
     private var bulletLooks: [Int: Float] = [:]
+    private var stationItems: [Item] = []
     private var items: [Item] = []
     private var itemsDirty = true
 
@@ -366,10 +367,21 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                              name: a.name, emoji: appleEmoji[a.key] ?? a.emoji, ours: false, closed: appleClosed.contains(a.key), starred: appleStarred.contains(a.key), labelSize: Sprites.labelLayout(a.name)))
         }
         if subway {
-            for (stop, a) in zip(Subway.stops, Subway.places) where !list.contains(where: { $0.key == a.key }) {
-                list.append(Item(key: a.key, mark: .apple(a), point: stop.at, priority: a.key == chosen ? 100_000 : 4300,
-                                 name: a.name, emoji: a.emoji, ours: false, closed: false, labelSize: Sprites.labelLayout(a.name),
-                                 station: (stop.hex, stop.color)))
+            // (Made once: measuring five hundred names each time Apple's places changed was most of a frame.)
+            if stationItems.isEmpty {
+                stationItems = zip(Subway.stops, Subway.places).enumerated().map { n, s in
+                    Item(key: s.1.key, mark: .apple(s.1), point: s.0.at, priority: 4300, name: s.1.name, emoji: s.1.emoji, ours: false,
+                         closed: false, labelSize: Sprites.labelLayout(s.1.name), station: n)
+                }
+            }
+            if let chosen, chosen.hasPrefix(Subway.stationKey), let i = stationItems.firstIndex(where: { $0.key == chosen }) {
+                var all = stationItems
+                let s = all[i]
+                all[i] = Item(key: s.key, mark: s.mark, point: s.point, priority: 100_000, name: s.name, emoji: s.emoji, ours: false,
+                              closed: false, labelSize: s.labelSize, station: s.station)
+                list += all
+            } else {
+                list += stationItems
             }
         }
         // Highest first; ties in a fixed order so nothing flickers between frames.
@@ -491,7 +503,7 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
         }
         /// A place's pin at rest: the round pin with its emoji, or a subway station's dot.
         func pinSprite(_ item: Item) -> SpriteAtlas.Entry? {
-            if let s = item.station { return Subway.dot(atlas, hex: s.hex, color: s.color, size: Subway.dotSize) }
+            if let n = item.station { return Subway.dot(atlas, key: Subway.stops[n].key, color: Subway.stops[n].color) }
             return Sprites.chip(atlas, emoji: item.emoji, dark: dark, closed: item.closed, warm: warm, star: item.starred)
         }
         func emit(_ e: SpriteAtlas.Entry, at origin: CGPoint, scale s: CGFloat = 1, alpha: Float) {
@@ -864,8 +876,8 @@ final class PlaceLayer: MTKView, MTKViewDelegate {
                     guard a > 0.01 else { continue }
                     bulletLooks[key] = a
                     live.insert(key)
-                    for (name, c) in zip(run.routes, centers) {
-                        guard let e = Subway.bullet(atlas, name: name, run: run) else { continue }
+                    for (i, c) in centers.enumerated() {
+                        guard let e = Subway.bullet(atlas, run: run, index: i) else { continue }
                         let p = CGPoint(x: CGFloat((Float(c.x) * scale).rounded() / scale), y: CGFloat((Float(c.y) * scale).rounded() / scale))
                         transit.append(instance(e, at: p, alpha: a * letters))
                     }

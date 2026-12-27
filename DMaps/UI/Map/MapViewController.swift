@@ -32,9 +32,11 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private var savedButton: UIButton?
     /// Under the star: which kinds of Apple's places show.
     private let kindFilter = ChromeCapsule()
-    /// Under that, while the map is turned: points north, and a tap turns the map back.
-    private let compass = ChromeCapsule()
-    private var compassButton: UIButton?
+    /// The location button is a compass too: its dial turns with the map (N marks north), and the
+    /// arrow in it points the way the phone faces.
+    private let dial = CompassDial()
+    private var facing: Double?
+    private weak var locateButton: UIButton?
     /// Saved places on the map (rather than Apple's). Asked every frame while the map moves, so it's
     /// read once and kept here; the star writes it back to defaults.
     private var savedOn: Bool {
@@ -162,19 +164,18 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         #endif
 
         controls.addButton(symbol: "map", label: "Map style", menu: { [weak self] in self?.styleMenu() ?? [] })
-        controls.addButton(symbol: "location", label: "My location") { [weak self] in self?.centerOnUser() }
+        let locate = controls.addButton(symbol: "location", label: "My location") { [weak self] in self?.centerOnUser() }
+        locate.configuration?.image = nil
+        locateButton = locate
+        locate.addSubview(dial)
+        NSLayoutConstraint.activate([dial.centerXAnchor.constraint(equalTo: locate.centerXAnchor), dial.centerYAnchor.constraint(equalTo: locate.centerYAnchor)])
         view.addSubview(controls)
         savedButton = savedToggle.addButton(symbol: "star", label: "Saved places") { [weak self] in self?.toggleSaved() }
         updateSavedButton()
         view.addSubview(savedToggle)
         kindFilter.addButton(symbol: "line.3.horizontal.decrease", label: "Kinds of places", menu: { [weak self] in self?.kindMenu() ?? [] })
         view.addSubview(kindFilter)
-        compassButton = compass.addButton(symbol: "location.north.line.fill", label: "North up") { [weak self] in self?.faceNorth() }
-        compass.alpha = 0
-        view.addSubview(compass)
         NSLayoutConstraint.activate([
-            compass.topAnchor.constraint(equalTo: kindFilter.bottomAnchor, constant: Theme.Space.s),
-            compass.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
             kindFilter.topAnchor.constraint(equalTo: savedToggle.bottomAnchor, constant: Theme.Space.s),
             kindFilter.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
             controls.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Theme.Space.s),
@@ -326,7 +327,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     func sheetTopChanged(_ top: CGFloat, animated: Bool) {
         let hidden = top < kindFilter.frame.maxY + Theme.Space.s
         guard (controls.alpha == 0) != hidden else { return }
-        let change = { self.controls.alpha = hidden ? 0 : 1; self.savedToggle.alpha = hidden ? 0 : 1; self.kindFilter.alpha = hidden ? 0 : 1; self.compass.alpha = hidden || !self.turned ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
+        let change = { self.controls.alpha = hidden ? 0 : 1; self.savedToggle.alpha = hidden ? 0 : 1; self.kindFilter.alpha = hidden ? 0 : 1; self.searchAreaButton.alpha = hidden ? 0 : (self.searchAreaButton.isHidden ? 0 : 1) }
         animated ? UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState], animations: change) : change()
         updateObstacles()
     }
@@ -536,7 +537,7 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             to.y = min(max(to.y, free.minY + up), free.maxY - down)
             // The buttons run down the right edge: step out to their left, or to under them,
             // whichever is nearer.
-            let buttons = controls.alpha > 0.01 ? controls.frame.union(compass.alpha > 0.01 ? compass.frame : kindFilter.frame).insetBy(dx: -Theme.Space.s, dy: -Theme.Space.s) : .null
+            let buttons = controls.alpha > 0.01 ? controls.frame.union(kindFilter.frame).insetBy(dx: -Theme.Space.s, dy: -Theme.Space.s) : .null
             let box = CGRect(x: to.x - half, y: to.y - up, width: 2 * half, height: up + down)
             if box.intersects(buttons) {
                 let left = box.maxX - buttons.minX, under = buttons.maxY - box.minY
@@ -714,7 +715,6 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     private func updateObstacles() {
         var list: [CGRect] = []
         if controls.alpha > 0.01 { list += [controls.frame, savedToggle.frame, kindFilter.frame] }
-        if compass.alpha > 0.01 || (turned && controls.alpha > 0.01) { list.append(compass.frame) }
         if !searchAreaButton.isHidden, searchAreaButton.alpha > 0.01 { list.append(searchAreaButton.frame) }
         placeLayer.obstacles = list.map { view.convert($0, to: placeLayer) }
     }
@@ -757,9 +757,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
 
     /// The subway's lines, over the roads and under the map's own labels (and our pins).
     private func applySubway() {
-        let on = map.overlays.contains { $0 is MKMultiPolyline }
-        if Subway.shown, !on { map.addOverlays(Subway.lines, level: .aboveRoads) }
-        if !Subway.shown, on { map.removeOverlays(Subway.lines) }
+        let on = map.overlays.contains { $0 is Subway.Lines }
+        if Subway.shown, !on { map.addOverlay(Subway.lines, level: .aboveRoads) }
+        if !Subway.shown, on { map.removeOverlay(Subway.lines) }
         placeLayer.subway = Subway.shown
     }
 
@@ -895,6 +895,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
             location.requestWhenInUseAuthorization()
         default:
             guard let c = location.location?.coordinate else { return }
+            // Already there, on a turned map: the tap turns it north-up, as a compass's does.
+            let at = map.convert(c, toPointTo: map), mid = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
+            if turned, hypot(at.x - mid.x, at.y - mid.y) < 40 { return faceNorth() }
             show(c, across: 600, animated: true)
         }
     }
@@ -921,19 +924,15 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         return MKCoordinateRegion(MKMapRect(x: mid.x - w / 2, y: mid.y - h / 2, width: w, height: h))
     }
 
-    /// The map isn't north-up. Then a compass shows under the other buttons: its needle points
-    /// north, and a tap turns the map back.
+    /// The map isn't north-up.
     private var turned = false
 
     private func updateCompass() {
         let h = map.camera.heading
-        compassButton?.transform = CGAffineTransform(rotationAngle: -h * .pi / 180)
-        let on = min(h, 360 - h) > 0.5
-        guard on != turned else { return }
-        turned = on
-        let shown: CGFloat = on && controls.alpha > 0.01 ? 1 : 0
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState]) { self.compass.alpha = shown } completion: { _ in self.updateObstacles() }
-        updateObstacles()
+        dial.set(map: h, facing: facing)
+        turned = min(h, 360 - h) > 0.5
+        let value = turned ? "Turned" : "North up"
+        if locateButton?.accessibilityValue != value { locateButton?.accessibilityValue = value }
     }
 
     private func faceNorth() {
@@ -952,6 +951,8 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
         if let v = ProcessInfo.processInfo.environment["DMAPS_ME"]?.split(separator: ",").compactMap({ Double($0) }), v.count >= 3 {
             placeLayer.setMe(CLLocationCoordinate2D(latitude: v[0], longitude: v[1]), accuracy: v.count > 3 ? v[3] : 5)
             placeLayer.setHeading(v[2], accuracy: 15)
+            facing = v[2]
+            updateCompass()
             return
         }
         #endif
@@ -971,7 +972,9 @@ final class MapViewController: UIViewController, MKMapViewDelegate, CLLocationMa
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateHeading h: CLHeading) {
-        guard h.headingAccuracy >= 0 else { return placeLayer.setHeading(nil) }
+        guard h.headingAccuracy >= 0 else { facing = nil; updateCompass(); return placeLayer.setHeading(nil) }
+        facing = h.trueHeading >= 0 ? h.trueHeading : h.magneticHeading
+        updateCompass()
         placeLayer.setHeading(h.trueHeading >= 0 ? h.trueHeading : h.magneticHeading, accuracy: h.headingAccuracy)
     }
 
@@ -1015,4 +1018,53 @@ final class LockedBox<T>: @unchecked Sendable {
     init(_ v: T) { held = v }
     var value: T { lock.lock(); defer { lock.unlock() }; return held }
     func change(_ f: (inout T) -> Void) { lock.lock(); f(&held); lock.unlock() }
+}
+
+/// The location button's face: a compass dial that turns with the map (an N at north, ticks at the
+/// other points), around the location arrow, which points the way the phone faces (up the screen
+/// when that isn't known).
+final class CompassDial: UIView {
+    private let ring = UIView()
+    private let arrow = UIImageView(image: Theme.symbol("location.north.fill", size: 12, weight: .medium))
+    private static let side: CGFloat = 36
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: Self.side), heightAnchor.constraint(equalToConstant: Self.side)])
+        ring.frame = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+        addSubview(ring)
+        let mid = Self.side / 2, out = mid - 1
+        // A tick every 30°, longer at east, south and west; north is the letter.
+        for step in 1..<12 {
+            let main = step % 3 == 0
+            let tick = UIView(frame: CGRect(x: 0, y: 0, width: main ? 1.5 : 1, height: main ? 4 : 2.5))
+            tick.backgroundColor = main ? Theme.Color.textSecondary : Theme.Color.textTertiary
+            tick.layer.cornerRadius = 0.5
+            let a = CGFloat(step) * .pi / 6, r = out - tick.bounds.height / 2
+            tick.center = CGPoint(x: mid + sin(a) * r, y: mid - cos(a) * r)
+            tick.transform = CGAffineTransform(rotationAngle: a)
+            ring.addSubview(tick)
+        }
+        let n = UILabel()
+        n.text = "N"
+        n.font = .systemFont(ofSize: 8, weight: .heavy)
+        n.textColor = Theme.Color.destructive
+        n.sizeToFit()
+        n.center = CGPoint(x: mid, y: 1 + n.bounds.height / 2 - 1)
+        ring.addSubview(n)
+        arrow.tintColor = Theme.Color.textPrimary
+        arrow.sizeToFit()
+        arrow.center = CGPoint(x: mid, y: mid)
+        addSubview(arrow)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// `map`: the heading at the top of the map. `facing`: the phone's, if known. Both in degrees from north.
+    func set(map: Double, facing: Double?) {
+        ring.transform = CGAffineTransform(rotationAngle: -map * .pi / 180)
+        arrow.transform = CGAffineTransform(rotationAngle: ((facing ?? map) - map) * .pi / 180)
+    }
 }
