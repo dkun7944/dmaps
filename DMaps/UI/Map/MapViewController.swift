@@ -1086,7 +1086,7 @@ final class CompassDial: UIView {
             let path = UIBezierPath()
             for (i, p) in shape.enumerated() {
                 // A little below its weight's middle: the long tip reads as high otherwise.
-                let q = CGPoint(x: side / 2 + p.x, y: side / 2 + p.y - cy + 1.4)
+                let q = CGPoint(x: side / 2 + p.x, y: side / 2 + p.y - cy + 1.0)
                 i == 0 ? path.move(to: q) : path.addLine(to: q)
             }
             path.close()
@@ -1120,13 +1120,15 @@ final class CompassDial: UIView {
         }
         let n = UILabel()
         n.text = "N"
-        // As tall as a long tick, and out at the edge where the ticks are.
-        n.font = .systemFont(ofSize: 6, weight: .heavy)
+        // About as tall as a long tick, and out at the edge where the ticks are.
+        n.font = .systemFont(ofSize: 5, weight: .heavy)
         n.textColor = Theme.Color.destructive
         n.sizeToFit()
         let cap: CGFloat = n.font.capHeight, rise: CGFloat = n.font.ascender
-        let capTop: CGFloat = n.bounds.height / 2 - rise + cap      // from the label's middle up to the letter's top
-        n.center = CGPoint(x: mid, y: 1 + capTop)
+        // The letter's middle sits where a 6 pt letter's did with its top at the ticks' outer ends.
+        let middle: CGFloat = 1 + UIFont.systemFont(ofSize: 6, weight: .heavy).capHeight / 2
+        let toMiddle: CGFloat = n.bounds.height / 2 - rise + cap / 2      // from the label's middle up to the letter's
+        n.center = CGPoint(x: mid, y: middle + toMiddle)
         ring.addSubview(n)
         arrow.tintColor = Theme.Color.textPrimary
         arrow.sizeToFit()
